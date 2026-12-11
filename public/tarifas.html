@@ -82,6 +82,7 @@
   </div>
 </main>
 
+<script src="js/env.js"></script>
 <script src="js/core.js"></script>
 <script src="js/supabase-client.js"></script>
 <script src="js/geo-cache.js"></script>
@@ -164,7 +165,7 @@
   }
   $('#saveS').onclick = () => connect(true);
   $('#testS').onclick = () => connect(false);
-  $('#clearGeo').onclick = () => { if (confirm('¿Vaciar la caché local de calles?')) { localStorage.removeItem('tcgo_geo_cache'); util.toast('Caché vaciada. Recarga la página.'); } };
+  $('#clearGeo').onclick = () => { if (confirm('¿Vaciar la caché local de calles?')) { localStorage.removeItem(TCGO_ENV.k('geo_cache')); util.toast('Caché vaciada. Recarga la página.'); } };
 
   fill();
 })();

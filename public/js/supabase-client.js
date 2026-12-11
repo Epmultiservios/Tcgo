@@ -10,8 +10,9 @@
   'use strict';
   const TcGo = window.TcGo;
   const util = TcGo.util;
-  const LS_CFG = 'tcgo_cfg';
-  const LS_Q = 'tcgo_sync_queue';
+  const ENV = (window.TCGO_ENV || { prefix: 'tcgo_prod_', schema: 'public', k: function (n) { return 'tcgo_prod_' + n; } });
+  const LS_CFG = ENV.k('cfg');
+  const LS_Q = ENV.k('sync_queue');
   const SDK = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';
   // Orden de volcado respetando claves foráneas
   const ORDER = ['tcgo_flotas', 'tcgo_jornadas', 'tcgo_paradas', 'tcgo_entregas', 'tcgo_paquetes', 'tcgo_cortes', 'tcgo_geo_cache'];
@@ -43,7 +44,7 @@
           });
         }
         const c = this.cfg();
-        this.sb = window.supabase.createClient(c.url, c.anonKey, { auth: { persistSession: true, autoRefreshToken: true } });
+        this.sb = window.supabase.createClient(c.url, c.anonKey, { db: { schema: ENV.schema }, auth: { persistSession: true, autoRefreshToken: true, storageKey: ENV.k('sb_auth') } });
         const { data } = await this.sb.auth.getSession();
         if (!data.session) {
           const { error } = await this.sb.auth.signInAnonymously();

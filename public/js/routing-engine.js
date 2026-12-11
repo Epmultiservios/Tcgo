@@ -324,7 +324,7 @@
       navigator.geolocation.getCurrentPosition(
         (p) => {
           const s = { lat: p.coords.latitude, lng: p.coords.longitude, src: 'gps' };
-          try { localStorage.setItem('tcgo_last_gps', JSON.stringify(s)); } catch (e) { /* noop */ }
+          try { localStorage.setItem(((window.TCGO_ENV && window.TCGO_ENV.k) ? window.TCGO_ENV.k('last_gps') : 'tcgo_prod_last_gps'), JSON.stringify(s)); } catch (e) { /* noop */ }
           res(s);
         },
         () => res(null),
@@ -456,7 +456,7 @@
       let start = opts.start || (await getGps(opts.gpsTimeout));
       let startSrc = start ? start.src || 'gps' : null;
       if (!start) {
-        try { start = JSON.parse(localStorage.getItem('tcgo_last_gps')); if (start) startSrc = 'ultimo-gps'; } catch (e) { start = null; }
+        try { start = JSON.parse(localStorage.getItem(((window.TCGO_ENV && window.TCGO_ENV.k) ? window.TCGO_ENV.k('last_gps') : 'tcgo_prod_last_gps'))); if (start) startSrc = 'ultimo-gps'; } catch (e) { start = null; }
       }
       if (!start) {
         start = { lat: located.reduce((a, s) => a + s.lat, 0) / located.length, lng: located.reduce((a, s) => a + s.lng, 0) / located.length };

@@ -9,8 +9,9 @@
   'use strict';
   const TcGo = window.TcGo;
   const util = TcGo.util;
-  const LS_GEO = 'tcgo_geo_cache';
-  const LS_CP = 'tcgo_cp_centers';
+  const ENV = (window.TCGO_ENV || { prefix: 'tcgo_prod_', schema: 'public', k: function (n) { return 'tcgo_prod_' + n; } });
+  const LS_GEO = ENV.k('geo_cache');
+  const LS_CP = ENV.k('cp_centers');
   const PHOTON = 'https://photon.komoot.io/api/';
   const TIMEOUT = 3500;
 

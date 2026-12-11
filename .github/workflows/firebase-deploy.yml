@@ -1,10 +1,13 @@
 name: Deploy TcGo a Firebase Hosting
+# dev  -> https://tcgo-epmultiservios-test.web.app  (PRUEBAS: localStorage tcgo_test_*, esquema Supabase tcgo_test)
+# main -> https://tcgo-epmultiservios.web.app       (REAL:    localStorage tcgo_prod_*, esquema Supabase public)
+# Mismo código en ambos: el entorno se detecta por hostname en public/js/env.js.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 concurrency:
-  group: deploy-tcgo
+  group: deploy-tcgo-${{ github.ref_name }}
   cancel-in-progress: true
 jobs:
   deploy:
@@ -19,6 +22,12 @@ jobs:
           node tests/engine.test.js
           node tests/plan.test.js
           node tests/parser.test.js
+          node tests/env.test.js
+      - name: Elegir sitio según la rama
+        run: |
+          if [ "$GITHUB_REF_NAME" = "dev" ]; then SITE=tcgo-epmultiservios-test; else SITE=tcgo-epmultiservios; fi
+          echo "SITE=$SITE" >> "$GITHUB_ENV"
+          SITE="$SITE" node -e "const f=require('fs');const j=JSON.parse(f.readFileSync('firebase.json','utf8'));j.hosting.site=process.env.SITE;f.writeFileSync('firebase.json',JSON.stringify(j,null,2))"
       - name: Credenciales Firebase
         env:
           SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT || secrets.FIREBASE_SERVICE_ACCOUNT_TCFISCAL_C8A78 }}
@@ -26,7 +35,7 @@ jobs:
           test -n "$SA" || { echo "::error::Falta el secreto FIREBASE_SERVICE_ACCOUNT (JSON de la cuenta de servicio)"; exit 1; }
           printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
-      - name: Crear el sitio de Hosting de TcGo (idempotente; no toca TC Fiscal)
-        run: npx -y firebase-tools@13 hosting:sites:create tcgo-epmultiservios --project tcfiscal-c8a78 || true
-      - name: Desplegar public/ -> https://tcgo-epmultiservios.web.app
+      - name: Crear el sitio de Hosting (idempotente; no toca TC Fiscal)
+        run: npx -y firebase-tools@13 hosting:sites:create "$SITE" --project tcfiscal-c8a78 || true
+      - name: Desplegar public/ -> https://${{ env.SITE }}.web.app
         run: npx -y firebase-tools@13 deploy --only hosting --project tcfiscal-c8a78 --non-interactive

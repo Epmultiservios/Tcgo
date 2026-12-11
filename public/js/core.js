@@ -102,7 +102,8 @@
   });
 
   /* ---------------- store ---------------- */
-  const KEY = 'tcgo_state_v1';
+  const ENV = (window.TCGO_ENV || { prefix: 'tcgo_prod_', schema: 'public', k: function (n) { return 'tcgo_prod_' + n; } });
+  const KEY = ENV.k('state_v1');
   const newFlota = (nombre) => ({
     id: util.uid(), nombre: nombre || 'Cainiao',
     tarifa_principal: 0, tarifa_adicional: 0, umbral_kg: 5, supl_pesado: 0, supl_extra_kg: 0, num_sacas: 5,
