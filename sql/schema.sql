@@ -3,7 +3,7 @@
 -- TcGo (Suite TC) · Esquema Supabase / PostgreSQL
 -- Ejecutar en: Supabase > SQL Editor.
 -- Requisito: un usuario con correo y contraseña en Authentication > Users.
--- (la app entra con sesión anónima; auth.uid() es el propietario de cada fila).
+-- (la app entra con correo y contraseña; auth.uid() es el propietario de cada fila).
 -- ============================================================
 
 create extension if not exists pgcrypto;
