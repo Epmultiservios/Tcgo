@@ -25,6 +25,7 @@ textarea{min-height:140px}
 .sacas b{display:block;font-size:20px;color:var(--tx)}
 .res{border-radius:16px;padding:16px;text-align:center;color:#fff;background:var(--ok);margin-bottom:10px}
 .res.warn{background:var(--wa)}
+.res.bad{background:#dc2626}
 .res .n{font-size:64px;font-weight:800;line-height:1}
 .res .l{font-size:14px;opacity:.9}
 .row{display:flex;gap:10px;justify-content:center;align-items:flex-end}
@@ -49,6 +50,11 @@ a.b{text-decoration:none;display:block;margin-bottom:6px;color:#fff;background:v
     <label class="b g big">📷 Foto de un código<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
     <div class="mu">O escribe el código (o solo los últimos 4 dígitos). Un lector Bluetooth escribe aquí solo.</div>
     <input type="text" id="manual" inputmode="text" placeholder="Código o últimos 4 dígitos + Enter" style="margin-top:6px">
+  </div>
+  <div class="card">
+    <button class="b g big" id="modeBtn">🔎 Modo consulta: apagado</button>
+    <input type="text" id="q" placeholder="Buscar: código, 4 últimos dígitos o calle">
+    <div id="qres"></div>
   </div>
   <div id="result"></div>
   <div class="sacas" id="sacasBar"></div>
@@ -109,26 +115,32 @@ function find(code){
   if(d.length>=14){r=S.pk.filter(p=>p.code.length===d.length&&[...p.code].filter((ch,i)=>ch!==d[i]).length<=2);if(r.length===1)return r}
   return null;
 }
+let consulta=false;
 function handle(code){
   code=code.trim();if(!code)return;
   let m=find(code),p,nuevo=false;
   if(m&&m.length>1){showAmb(m);return}
-  if(m)p=m[0];
-  else{
-    if(/^\d{1,5}$/.test(code)){$("result").innerHTML='<div class="res warn"><div class="l">Sin coincidencia para «'+esc(code)+'»</div></div>';return}
+  if(m){
+    p=m[0];
+    if(consulta){show(p,false,"info");return}
+    if(p.scanned){show(p,false,"dup");if(navigator.vibrate)navigator.vibrate([200,100,200]);return}
+  }else{
+    if(consulta||/^\d{1,5}$/.test(code)){$("result").innerHTML='<div class="res warn"><div class="l">Ese código no está en el listado: «'+esc(code)+'»</div></div>';return}
     p={code,name:"",addr:"",key:"sin-direccion",scanned:false};S.pk.push(p);nuevo=true;
   }
   p.scanned=true;ensureOrder();save();show(p,nuevo);render();
 }
 function esc(s){return (s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function showAmb(m){$("result").innerHTML='<div class="card">Varios paquetes acaban igual. Escanea el código completo:<br>'+m.map(p=>'<span class="chip">'+esc(p.code)+'</span>').join("")+'</div>'}
-function show(p,nuevo){
+function show(p,nuevo,mode){
   const k=p.key,sd=(k==="sin-direccion"),n=sd?"?":stopNo(k),sa=sd?"?":(S.sacaOf[k]||"–"),cnt=S.pk.filter(x=>x.key===k).length;
-  let h='<div class="res'+(sd?" warn":"")+'"><div class="row"><div><div class="l">SACA</div><div class="n">'+sa+'</div></div><div><div class="l">PARADA</div><div class="n">'+n+'</div></div></div>'+
+  let h=mode==="dup"?'<div class="res bad"><div class="n" style="font-size:30px">⚠ YA ESCANEADO</div><div class="l">Este paquete ya estaba registrado. No se ha vuelto a contar.</div></div>':mode==="info"?'<div class="mu" style="padding:0 6px 6px">🔎 Consulta: no se registra · '+(p.scanned?"✓ ya escaneado":"pendiente de escanear")+'</div>':'';
+  h+='<div class="res'+(sd?" warn":"")+'"><div class="row"><div><div class="l">SACA</div><div class="n">'+sa+'</div></div><div><div class="l">PARADA</div><div class="n">'+n+'</div></div></div>'+
    '<div style="margin-top:8px;font-weight:600">'+(sd?"Falta la dirección":esc(p.name||"Paquete"))+'</div><div class="l">'+esc(p.addr||"Lee la calle en la etiqueta")+'</div><div class="l">…'+esc(p.code.slice(-4))+(sd?"":' · paquetes en esta parada: '+cnt)+'</div></div>';
-  if(sd)h+='<div class="card"><div class="mu">Escribe la dirección de la etiqueta (calle, número):</div><input type="text" id="na" placeholder="Calle Mayor, 12"><button class="b big" style="margin-top:8px" onclick="setAddr(\''+p.code+'\')">Guardar dirección</button></div>';
+  if(sd&&mode!=="dup")h+='<div class="card"><div class="mu">Escribe la dirección de la etiqueta (calle, número):</div><input type="text" id="na" placeholder="Calle Mayor, 12"><button class="b big" style="margin-top:8px" onclick="setAddr(\''+p.code+'\')">Guardar dirección</button></div>';
   if(!sd&&!S.sacaOf[k])h+='<div class="mu" style="padding:0 6px 8px">Aún no hay saca sugerida: ve a Paquetes → «Organizar ruta».</div>';
   $("result").innerHTML=h;
+  try{$("result").scrollIntoView({block:"nearest"})}catch(e){}
 }
 function setAddr(code){
   const a=$("na").value.trim();if(!a)return;
@@ -159,6 +171,19 @@ $("cam").addEventListener("change",async e=>{
 });
 const hid=document.createElement("div");hid.id="hid";hid.style.display="none";document.body.appendChild(hid);
 $("manual").addEventListener("keydown",e=>{if(e.key==="Enter"){handle(e.target.value);e.target.value=""}});
+$("modeBtn").onclick=()=>{
+  consulta=!consulta;
+  $("modeBtn").className=consulta?"b big":"b g big";
+  $("modeBtn").textContent=consulta?"🔎 Modo consulta: ACTIVADO (no registra)":"🔎 Modo consulta: apagado";
+};
+function info(code){const p=S.pk.find(x=>x.code===code);if(p)show(p,false,"info")}
+$("q").addEventListener("input",e=>{
+  const q=norm(e.target.value.trim()),d=q.replace(/\D/g,""),o=$("qres");
+  if(!q){o.innerHTML="";return}
+  const r=S.pk.filter(p=>(d.length>=3&&p.code.includes(d))||norm(p.addr).includes(q)).slice(0,12);
+  o.innerHTML=r.length?r.map(p=>{const sd=p.key==="sin-direccion";
+    return '<div class="card" style="margin:8px 0 0;padding:8px" onclick="info(\''+p.code+'\')"><b>…'+esc(p.code.slice(-6))+'</b> · '+esc(p.addr||"Sin dirección")+'<br><span class="chip s">Saca '+(sd?"?":(S.sacaOf[p.key]||"–"))+'</span><span class="chip s">Parada '+(sd?"?":stopNo(p.key))+'</span><span class="chip'+(p.scanned?' ok':'')+'">'+(p.scanned?'✓ escaneado':'pendiente')+'</span></div>'}).join(""):'<div class="mu" style="margin-top:8px">Sin resultados.</div>';
+});
 let live=null,busy=false;
 async function stopLive(){
   if(live){try{await live.stop()}catch(e){}live=null}
