@@ -13,6 +13,9 @@
   const ENV = (window.TCGO_ENV || { prefix: 'tcgo_prod_', schema: 'public', k: function (n) { return 'tcgo_prod_' + n; } });
   const LS_CFG = ENV.k('cfg');
   const LS_Q = ENV.k('sync_queue');
+  // Proyecto Supabase de la Suite TC (URL y clave publicable: públicas por diseño; la seguridad la dan RLS + login)
+  const DEFAULT_URL = 'https://ssmwajfrhjmztimzzsiz.supabase.co';
+  const DEFAULT_KEY = 'sb_publishable_32onoH9geHepFgI-4iAq7A_NZmAGjau';
   const SDK = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';
   // Orden de volcado respetando claves foráneas
   const ORDER = ['tcgo_flotas', 'tcgo_jornadas', 'tcgo_paradas', 'tcgo_entregas', 'tcgo_paquetes', 'tcgo_cortes', 'tcgo_geo_cache'];
@@ -27,31 +30,33 @@
     lastError: null,
     lastOk: null,
 
-    cfg() { return readJson(LS_CFG, { url: '', anonKey: '' }); },
+    cfg() { return readJson(LS_CFG, { url: DEFAULT_URL, anonKey: DEFAULT_KEY }); },
     setCfg(c) { localStorage.setItem(LS_CFG, JSON.stringify(c)); },
     configured() { const c = this.cfg(); return !!(c.url && c.anonKey); },
 
-    /** Carga el SDK y abre sesión anónima (auth.uid() = propietario RLS). */
+    /** Crea el cliente (SDK + esquema del entorno). La sesión es de correo y contraseña; nunca anónima. */
+    async client() {
+      if (this.sb) return this.sb;
+      if (!window.supabase) {
+        await new Promise((res, rej) => {
+          const s = document.createElement('script');
+          s.src = SDK; s.onload = res; s.onerror = () => rej(new Error('No se pudo cargar supabase-js'));
+          document.head.appendChild(s);
+        });
+      }
+      const c = this.cfg();
+      this.sb = window.supabase.createClient(c.url, c.anonKey, { db: { schema: ENV.schema }, auth: { persistSession: true, autoRefreshToken: true, storageKey: ENV.k('sb_auth') } });
+      return this.sb;
+    },
+
     async init() {
       if (!this.configured() || !navigator.onLine) return false;
       if (this.ready) return true;
       try {
-        if (!window.supabase) {
-          await new Promise((res, rej) => {
-            const s = document.createElement('script');
-            s.src = SDK; s.onload = res; s.onerror = () => rej(new Error('No se pudo cargar supabase-js'));
-            document.head.appendChild(s);
-          });
-        }
-        const c = this.cfg();
-        this.sb = window.supabase.createClient(c.url, c.anonKey, { db: { schema: ENV.schema }, auth: { persistSession: true, autoRefreshToken: true, storageKey: ENV.k('sb_auth') } });
-        const { data } = await this.sb.auth.getSession();
-        if (!data.session) {
-          const { error } = await this.sb.auth.signInAnonymously();
-          if (error) throw error;
-        }
-        this.ready = true;
-        this.lastError = null;
+        const sb = await this.client();
+        const { data } = await sb.auth.getSession();
+        if (!data.session) { this.needLogin = true; this.lastError = 'Inicia sesión (correo y contraseña) en Tarifas > Conexión Supabase'; this.ready = false; return false; }
+        this.needLogin = false; this.ready = true; this.lastError = null;
         return true;
       } catch (e) {
         this.lastError = e.message || String(e);
@@ -59,6 +64,17 @@
         return false;
       }
     },
+
+    /** Inicio de sesión con correo y contraseña (la contraseña no se guarda en TcGo; solo el token de sesión). */
+    async login(email, password) {
+      const sb = await this.client();
+      const { error } = await sb.auth.signInWithPassword({ email: String(email || '').trim(), password: String(password || '') });
+      if (error) { this.lastError = error.message; this.ready = false; return false; }
+      this.needLogin = false; this.ready = true; this.lastError = null;
+      return true;
+    },
+    async logout() { try { if (this.sb) await this.sb.auth.signOut(); } catch (e) { /* noop */ } this.ready = false; this.needLogin = true; },
+    async userEmail() { try { const sb = await this.client(); const { data } = await sb.auth.getUser(); return (data && data.user && data.user.email) || ''; } catch (e) { return ''; } },
 
     /* ---------- cola ---------- */
     enqueue(table, rows) {
@@ -115,6 +131,7 @@
       const n = this.pending();
       if (!this.configured()) return { text: 'Local', cls: '' };
       if (!navigator.onLine) return { text: 'Sin red · ' + n + ' pend.', cls: 'warn' };
+      if (this.needLogin) return { text: '🔒 Inicia sesión · ' + n + ' pend.', cls: 'warn' };
       if (this.lastError) return { text: '⚠ Sync · ' + n, cls: 'warn' };
       if (n) return { text: '↻ ' + n + ' pend.', cls: 'warn' };
       return { text: '● Sincronizado', cls: 'ok' };

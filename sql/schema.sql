@@ -1,8 +1,8 @@
--- TcGo: ejecutar ENTERO de una vez en Supabase > SQL Editor (idempotente; ya aplicado por el conector). Requiere Auth > Allow anonymous sign-ins.
+-- TcGo: ejecutar ENTERO de una vez en Supabase > SQL Editor (idempotente; ya aplicado por el conector). La app inicia sesión con correo y contraseña (Authentication > Users); NO requiere inicio anónimo.
 -- ============================================================
 -- TcGo (Suite TC) · Esquema Supabase / PostgreSQL
 -- Ejecutar en: Supabase > SQL Editor.
--- Requisito: Authentication > Providers > "Allow anonymous sign-ins" ACTIVADO
+-- Requisito: un usuario con correo y contraseña en Authentication > Users.
 -- (la app entra con sesión anónima; auth.uid() es el propietario de cada fila).
 -- ============================================================
 

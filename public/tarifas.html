@@ -67,9 +67,14 @@
     <div class="row sp"><h2>Conexión Supabase</h2><span class="pill" id="dbPill"></span></div>
     <label class="f">Project URL<input id="sbUrl" placeholder="https://xxxx.supabase.co" autocapitalize="off"></label>
     <label class="f">Anon / publishable key<input id="sbKey" placeholder="eyJ…" autocapitalize="off"></label>
-    <div class="tiny muted">Ejecuta <code>sql/schema.sql</code> en el SQL Editor y activa <b>Allow anonymous sign-ins</b> en Authentication. Sin credenciales, TcGo funciona 100 % local.</div>
+    <label class="f">Correo<input id="sbEmail" type="email" autocomplete="username" autocapitalize="off" placeholder="usuario@correo.com"></label>
+    <label class="f">Contraseña<input id="sbPass" type="password" autocomplete="current-password"></label>
+    <div class="tiny muted" id="sbWho"></div>
+    <div class="tiny muted">Inicio de sesión con correo y contraseña (la contraseña no se guarda; solo la sesión). Sin sesión, TcGo funciona 100 % local y guarda los cambios en cola.</div>
     <div class="btns">
-      <button class="btn pri" id="saveS">Guardar y sincronizar</button>
+      <button class="btn pri" id="loginS">Iniciar sesión y sincronizar</button>
+      <button class="btn" id="logoutS">Cerrar sesión</button>
+      <button class="btn" id="saveS">Guardar y sincronizar</button>
       <button class="btn" id="testS">Probar conexión</button>
     </div>
     <div id="dbMsg" class="small muted"></div>
@@ -164,6 +169,19 @@
     fill();
   }
   $('#saveS').onclick = () => connect(true);
+  $('#loginS').onclick = async () => {
+    TcGo.db.setCfg({ url: $('#sbUrl').value.trim(), anonKey: $('#sbKey').value.trim() });
+    TcGo.db.ready = false; TcGo.db.sb = null;
+    $('#dbMsg').textContent = 'Iniciando sesión…';
+    const ok = await TcGo.db.login($('#sbEmail').value, $('#sbPass').value);
+    $('#sbPass').value = '';
+    if (!ok) { $('#dbMsg').textContent = '✖ ' + (TcGo.db.lastError || 'No se pudo iniciar sesión'); pill(); return; }
+    TcGo.db.syncState(); await TcGo.db.flush();
+    $('#dbMsg').textContent = TcGo.db.lastError ? '⚠ ' + TcGo.db.lastError : '✔ Sesión iniciada y sincronizado (' + TCGO_ENV.label + ')';
+    fill();
+  };
+  $('#logoutS').onclick = async () => { await TcGo.db.logout(); $('#dbMsg').textContent = 'Sesión cerrada'; fill(); };
+  TcGo.db.userEmail().then((m) => { if (m) $('#sbWho').textContent = 'Sesión: ' + m + ' · entorno ' + TCGO_ENV.label; }).catch(() => {});
   $('#testS').onclick = () => connect(false);
   $('#clearGeo').onclick = () => { if (confirm('¿Vaciar la caché local de calles?')) { localStorage.removeItem(TCGO_ENV.k('geo_cache')); util.toast('Caché vaciada. Recarga la página.'); } };
 
