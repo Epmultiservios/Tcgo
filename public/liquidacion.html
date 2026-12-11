@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#635bff">
+<title>TcGo · Liquidación</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="css/app.css">
+<style>.print-only{display:none}@media print{.print-only{display:block}}</style>
+</head>
+<body>
+<main class="wrap">
+
+  <div class="card no-print">
+    <h2>Corte de facturación</h2>
+    <div class="grid2" style="margin-top:12px">
+      <label class="f">Desde<input type="date" id="desde"></label>
+      <label class="f">Hasta<input type="date" id="hasta"></label>
+    </div>
+    <div class="grid2" style="margin-top:10px">
+      <label class="f">Flota<select id="fSel"></select></label>
+      <label class="f">Tarifas<select id="tMode"><option value="snap">Congeladas en cada jornada</option><option value="now">Actuales de la flota</option></select></label>
+    </div>
+    <div class="btns" style="margin-top:12px">
+      <button class="btn pri" id="calc">Calcular</button>
+      <button class="btn" id="pull">☁ Traer de Supabase</button>
+      <button class="btn" id="q1">Quincena</button>
+      <button class="btn" id="q2">Mes</button>
+    </div>
+  </div>
+
+  <div class="print-only"><h2>TcGo · Liquidación</h2><div id="printHead"></div></div>
+
+  <div class="card" id="sumCard" hidden>
+    <div class="stats">
+      <div class="stat"><span class="muted tiny">ENTREGAS (principal)</span><b class="mono" id="sE"></b><span class="small muted" id="sEe"></span></div>
+      <div class="stat"><span class="muted tiny">PAQ. ADICIONALES</span><b class="mono" id="sA"></b><span class="small muted" id="sAe"></span></div>
+      <div class="stat"><span class="muted tiny">SUPLEMENTOS</span><b class="mono" id="sS"></b></div>
+      <div class="stat"><span class="muted tiny">TOTAL A FACTURAR</span><b class="mono" id="sT" style="color:var(--pri-d)"></b></div>
+    </div>
+    <div class="btns no-print" style="margin-top:14px">
+      <button class="btn" id="csv">⬇ CSV</button>
+      <button class="btn" id="pdf">🖨 PDF / Imprimir</button>
+      <button class="btn pri" id="saveCut">Guardar corte</button>
+    </div>
+  </div>
+
+  <div class="card" id="dayCard" hidden>
+    <h3>Por día</h3>
+    <div class="scroll-x"><table class="t" id="dayT"></table></div>
+  </div>
+
+  <div class="card" id="detCard" hidden>
+    <h3>Detalle de entregas</h3>
+    <div class="scroll-x"><table class="t" id="detT"></table></div>
+  </div>
+
+  <div class="card no-print" id="cutsCard" hidden>
+    <h3>Cortes guardados</h3>
+    <div id="cuts" class="col" style="margin-top:8px"></div>
+  </div>
+</main>
+
+<script src="js/core.js"></script>
+<script src="js/supabase-client.js"></script>
+<script src="js/geo-cache.js"></script>
+<script src="js/routing-engine.js"></script>
+<script>
+(function () {
+  'use strict';
+  const { util, store, model: M, billing } = TcGo;
+  const $ = util.$, esc = util.esc;
+  TcGo.ui.mount('liquidacion', 'Liquidación a la flota');
+
+  let remote = [];   // jornadas traídas de Supabase
+  let current = null; // último cálculo
+
+  const iso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  function setRange(a, b) { $('#desde').value = iso(a); $('#hasta').value = iso(b); }
+  function monthRange() { const n = new Date(); setRange(new Date(n.getFullYear(), n.getMonth(), 1), n); }
+  function halfRange() {
+    const n = new Date(), d = n.getDate();
+    if (d <= 15) setRange(new Date(n.getFullYear(), n.getMonth(), 1), new Date(n.getFullYear(), n.getMonth(), 15));
+    else setRange(new Date(n.getFullYear(), n.getMonth(), 16), new Date(n.getFullYear(), n.getMonth() + 1, 0));
+  }
+
+  function fillFlotas() {
+    $('#fSel').innerHTML = '<option value="">Todas</option>' + store.state.flotas.map((f) => '<option value="' + f.id + '">' + esc(f.nombre) + '</option>').join('');
+    const a = store.activeFlota(); if (a) $('#fSel').value = a.id;
+  }
+
+  function jornadasEnRango() {
+    const d = $('#desde').value, h = $('#hasta').value, fid = $('#fSel').value;
+    const map = new Map();
+    remote.forEach((j) => map.set(j.id, j));
+    Object.values(store.state.jornadas).forEach((j) => { M.assignKeys(j); map.set(j.id, j); }); // lo local manda
+    return Array.from(map.values()).filter((j) => j.fecha >= d && j.fecha <= h && (!fid || j.flota_id === fid))
+      .sort((a, b) => a.fecha.localeCompare(b.fecha));
+  }
+
+  function calculate() {
+    const js = jornadasEnRango();
+    const mode = $('#tMode').value;
+    const rows = [], byDay = {};
+    const tot = { entregas: 0, paquetes: 0, adicionales: 0, principal: 0, adicional: 0, suplementos: 0, total: 0 };
+    js.forEach((j) => {
+      const t = mode === 'now' && store.flota(j.flota_id) ? store.flota(j.flota_id) : (j.tarifa || store.activeFlota());
+      const r = billing.compute(j, t);
+      r.rows.forEach((x) => rows.push(x));
+      const dd = byDay[j.fecha] = byDay[j.fecha] || { fecha: j.fecha, entregas: 0, paquetes: 0, adicionales: 0, principal: 0, adicional: 0, suplementos: 0, total: 0 };
+      Object.keys(r.totals).forEach((k) => { dd[k] += r.totals[k]; tot[k] += r.totals[k]; });
+    });
+    current = { desde: $('#desde').value, hasta: $('#hasta').value, flota_id: $('#fSel').value || null, rows, totals: tot, days: Object.values(byDay), nJornadas: js.length };
+    render();
+  }
+
+  function render() {
+    const c = current;
+    const has = c && c.rows.length;
+    ['#sumCard', '#dayCard', '#detCard'].forEach((s) => { $(s).hidden = !c; });
+    if (!c) return;
+    $('#sE').textContent = c.totals.entregas; $('#sEe').textContent = util.eur(c.totals.principal);
+    $('#sA').textContent = c.totals.adicionales; $('#sAe').textContent = util.eur(c.totals.adicional);
+    $('#sS').textContent = util.eur(c.totals.suplementos); $('#sT').textContent = util.eur(c.totals.total);
+    $('#printHead').textContent = c.desde + ' → ' + c.hasta + ' · ' + c.nJornadas + ' jornada(s)';
+    $('#dayT').innerHTML = '<tr><th>Fecha</th><th class="r">Entregas</th><th class="r">Adic.</th><th class="r">Suplem.</th><th class="r">Total</th></tr>' +
+      (c.days.map((d) => '<tr><td>' + esc(d.fecha) + '</td><td class="r mono">' + d.entregas + '<div class="tiny muted">' + util.eur(d.principal) + '</div></td><td class="r mono">' + d.adicionales + '<div class="tiny muted">' + util.eur(d.adicional) + '</div></td><td class="r mono">' + util.eur(d.suplementos) + '</td><td class="r mono"><b>' + util.eur(d.total) + '</b></td></tr>').join('') ||
+        '<tr><td colspan="5" class="muted">Sin jornadas en el rango.</td></tr>');
+    $('#detT').innerHTML = '<tr><th>Fecha</th><th>Entrega</th><th class="r">Paq.</th><th class="r">Princ.</th><th class="r">Adic.</th><th class="r">Sup.</th><th class="r">Total</th></tr>' +
+      (has ? c.rows.map((r) => '<tr><td>' + esc(r.fecha) + '</td><td><b>' + esc(r.dest || '—') + '</b><div class="tiny muted">' + esc(r.addr) + '</div></td><td class="r mono">' + r.n + '</td><td class="r mono">' + util.eur(r.principal) + '</td><td class="r mono">' + util.eur(r.adicional) + '</td><td class="r mono">' + util.eur(r.suplementos) + '</td><td class="r mono"><b>' + util.eur(r.total) + '</b></td></tr>').join('') :
+        '<tr><td colspan="7" class="muted">Sólo se facturan entregas marcadas como “Entregado”.</td></tr>');
+  }
+
+  function csvText(c) {
+    const q = (s) => '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"';
+    const n = (x) => String(Math.round((x || 0) * 100) / 100).replace('.', ',');
+    const head = ['Fecha', 'Destinatario', 'Dirección', 'Paquetes', 'Adicionales', 'Principal', 'Adicional', 'Suplementos', 'Total', 'Códigos'];
+    const lines = [head.join(';')];
+    c.rows.forEach((r) => lines.push([r.fecha, q(r.dest), q(r.addr), r.n, r.nAdic, n(r.principal), n(r.adicional), n(r.suplementos), n(r.total), q(r.codigos.join(' '))].join(';')));
+    lines.push(['TOTAL', '', '', c.totals.paquetes, c.totals.adicionales, n(c.totals.principal), n(c.totals.adicional), n(c.totals.suplementos), n(c.totals.total), ''].join(';'));
+    return '﻿' + lines.join('\r\n'); // BOM para Excel en español
+  }
+  function exportCsv(c) {
+    util.download('liquidacion_' + c.desde + '_' + c.hasta + '.csv', csvText(c), 'text/csv;charset=utf-8');
+  }
+
+  function renderCuts() {
+    const cs = store.state.cortes.slice().sort((a, b) => b.created.localeCompare(a.created));
+    $('#cutsCard').hidden = !cs.length;
+    $('#cuts').innerHTML = cs.map((c) => '<div class="row sp" style="padding:8px 0;border-top:1px solid var(--line)"><div><b>' + esc(c.desde) + ' → ' + esc(c.hasta) + '</b><div class="small muted">' +
+      esc((store.flota(c.flota_id) || {}).nombre || 'Todas') + ' · ' + c.totals.entregas + ' entregas · <b>' + util.eur(c.totals.total) + '</b></div></div>' +
+      '<div class="row" style="gap:6px"><button class="btn sm" data-csv="' + c.id + '">CSV</button><button class="btn sm bad" data-del="' + c.id + '">✕</button></div></div>').join('');
+  }
+
+  $('#calc').onclick = calculate;
+  $('#q1').onclick = () => { halfRange(); calculate(); };
+  $('#q2').onclick = () => { monthRange(); calculate(); };
+  $('#csv').onclick = () => current && exportCsv(current);
+  $('#pdf').onclick = () => window.print();
+  $('#pull').onclick = async () => {
+    if (!TcGo.db.configured()) return util.toast('Configura Supabase en Tarifas', 'bad');
+    util.toast('Descargando…');
+    try { remote = await TcGo.db.pullJornadas($('#desde').value, $('#hasta').value); util.toast(remote.length + ' jornada(s) remotas', 'ok'); calculate(); }
+    catch (e) { util.toast('Error: ' + (e.message || e), 'bad'); }
+  };
+  $('#saveCut').onclick = () => {
+    if (!current || !current.rows.length) return util.toast('No hay nada que guardar', 'bad');
+    store.state.cortes.push({ id: util.uid(), flota_id: current.flota_id, desde: current.desde, hasta: current.hasta, totals: current.totals, rows: current.rows, created: new Date().toISOString(), synced: false });
+    store.save(); renderCuts(); util.toast('Corte guardado', 'ok');
+  };
+  $('#cuts').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.csv) exportCsv(store.state.cortes.find((c) => c.id === b.dataset.csv));
+    if (b.dataset.del && confirm('¿Borrar este corte?')) { store.state.cortes = store.state.cortes.filter((c) => c.id !== b.dataset.del); store.save(); renderCuts(); }
+  };
+
+  fillFlotas(); halfRange(); renderCuts(); calculate();
+})();
+</script>
+</body>
+</html>

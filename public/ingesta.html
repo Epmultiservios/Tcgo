@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#635bff">
+<title>TcGo · Ingesta</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<main class="wrap">
+
+  <div class="card">
+    <div class="row sp wrap-r" style="gap:8px">
+      <div><h2>Jornada</h2><div class="muted small" id="jInfo"></div></div>
+      <button class="btn sm" id="newJ">+ Nueva jornada</button>
+    </div>
+    <div class="grid2" style="margin-top:12px">
+      <label class="f">Jornada activa<select id="jSel"></select></label>
+      <label class="f">Flota / empresa<select id="fSel"></select></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Cargar manifiesto</h2>
+    <p class="muted small" style="margin:4px 0 10px">Pega el texto/OCR de Cainiao LDS EPOD (un bloque por paquete) o importa un <b>.json</b>.</p>
+    <textarea id="paste" placeholder="464100000221416669&#10;LAURA GIL PEREZ&#10;Carrer de Sant Roc, 40, 46410 Sueca&#10;600 111 222&#10;Claim weight: 1.2kg&#10;&#10;464100000221416670 · Carlos Ruiz · C/ Mayor 3 · 655123456"></textarea>
+    <div class="btns" style="margin-top:10px">
+      <button class="btn pri" id="parse">Analizar texto</button>
+      <label class="btn" style="cursor:pointer">📁 Archivos<input type="file" id="file" multiple hidden accept="video/*,.mp4,.mov,.webm,image/*,.pdf,.xlsx,.xls,.csv,.tsv,.json,.txt"></label>
+    </div>
+    <div class="tiny muted" style="margin-top:8px">Vídeo de pantalla con scroll rápido (.mp4 .mov .webm), capturas, Excel, CSV, PDF, JSON o texto. Se muestrea cada 120 ms, se descartan fotogramas borrosos y se deduplica por waybill. Columnas reconocidas: Tracking, Dirección, CP, Municipio, Destinatario, Teléfono, Peso.</div>
+    <div id="fileBox" style="margin-top:10px" hidden><div class="banner info"><span id="fileMsg"></span><div class="progress" style="margin-top:8px"><i id="fileBar"></i></div><button class="btn sm" id="fileCancel" style="margin-top:8px">Cancelar</button></div></div>
+  </div>
+
+  <div class="card" id="previewCard" hidden>
+    <div class="row sp"><h2>Vista previa</h2><span class="chip pri" id="pvCount"></span></div>
+    <div class="muted small" style="margin:4px 0 8px">Corrige lo que haga falta antes de importar. El CP se deduce del waybill (5 primeros dígitos).</div>
+    <div class="scroll-x"><table class="t" id="pvTable"></table></div>
+    <button class="btn pri block xl" style="margin-top:12px" id="doImport">Importar a la jornada</button>
+  </div>
+
+  <div class="card">
+    <h2>Ruta</h2>
+    <div class="muted small" id="routeInfo" style="margin:4px 0 10px"></div>
+    <div id="planBox"></div>
+    <div class="btns">
+      <button class="btn pri" id="planFull">Geocodificar y calcular ruta</button>
+      <button class="btn" id="planInc">Ubicar solo nuevas</button>
+    </div>
+    <div class="tiny muted" style="margin-top:8px">“Ubicar solo nuevas” inserta paradas nuevas en la ruta <b>sin renumerar</b> las ya etiquetadas.</div>
+  </div>
+
+  <div class="card" id="noaddrCard" hidden>
+    <div class="row sp"><h2>Sin dirección</h2><span class="chip warn" id="naCount"></span></div>
+    <div class="muted small" style="margin:4px 0 8px">Se asignan al instante; no ocupan numeración ni la desplazan.</div>
+    <div id="naList"></div>
+  </div>
+
+  <div class="card" id="dudCard" hidden>
+    <div class="row sp"><h2>Calles dudosas 📍?</h2><span class="chip warn" id="dudCount"></span></div>
+    <div class="muted small" style="margin:4px 0 8px">Edita la dirección o pega <b>lat, lng</b> de Google Maps (ej. 39.2016975, -0.3065477).</div>
+    <div id="dudList"></div>
+  </div>
+
+  <div class="card">
+    <h2>Datos</h2>
+    <div class="btns" style="margin-top:10px">
+      <button class="btn" id="exp">⬇ Exportar jornada (.json)</button>
+      <button class="btn bad" id="clear">Vaciar jornada</button>
+    </div>
+  </div>
+</main>
+
+<script src="js/core.js"></script>
+<script src="js/supabase-client.js"></script>
+<script src="js/geo-cache.js"></script>
+<script src="js/routing-engine.js"></script>
+<script src="js/ingesta-parser.js"></script>
+<script>
+(function () {
+  'use strict';
+  const { util, store, model: M, route, geo, norm } = TcGo;
+  const $ = util.$, esc = util.esc;
+  let j = store.jornada();
+  let preview = [];
+  let planning = false, planMsg = '', planPct = 0;
+  let addedSeq = Date.now();
+
+  TcGo.ui.mount('ingesta', 'Ingesta de manifiestos');
+
+  const parseManifest = (t) => TcGo.ingesta.parseText(t);
+
+  /* ------------------------------------------------------------
+   * Vista previa editable
+   * ------------------------------------------------------------ */
+  function renderPreview() {
+    $('#previewCard').hidden = !preview.length;
+    if (!preview.length) return;
+    $('#pvCount').textContent = preview.length + ' paquetes';
+    $('#pvTable').innerHTML = '<tr><th>Código</th><th>CP</th><th>Destinatario</th><th>Dirección</th><th>Tel.</th><th>kg</th><th></th></tr>' +
+      preview.map((p, i) => {
+        const exists = j.paquetes.some((x) => x.codigo === p.codigo);
+        return '<tr><td class="mono"><b>…' + esc(p.codigo.slice(-4)) + '</b><div class="tiny muted">' + esc(p.codigo.slice(0, -4)) + (exists ? ' · ya existe' : '') + (p.seen > 1 ? ' · visto ×' + p.seen : '') + '</div></td>' +
+          '<td>' + esc(norm.cpFromCode(p.codigo) || '¿?') + '</td>' +
+          '<td><input data-i="' + i + '" data-f="dest" value="' + esc(p.dest) + '"></td>' +
+          '<td><input data-i="' + i + '" data-f="addr" value="' + esc(p.addr) + '" placeholder="(sin dirección)" style="min-width:210px"></td>' +
+          '<td><input data-i="' + i + '" data-f="tel" value="' + esc(p.tel) + '" style="width:104px"></td>' +
+          '<td><input data-i="' + i + '" data-f="peso_kg" value="' + (p.peso_kg == null ? '' : esc(p.peso_kg)) + '" style="width:62px" inputmode="decimal"></td>' +
+          '<td><button class="btn sm ghost" data-del="' + i + '">✕</button></td></tr>';
+      }).join('');
+  }
+  $('#pvTable').addEventListener('input', (e) => {
+    const t = e.target; if (t.dataset.i == null) return;
+    const v = t.value;
+    preview[+t.dataset.i][t.dataset.f] = t.dataset.f === 'peso_kg' ? (v === '' ? null : parseFloat(v.replace(',', '.'))) : v;
+  });
+  $('#pvTable').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-del]'); if (!b) return;
+    preview.splice(+b.dataset.del, 1); renderPreview();
+  });
+
+  $('#parse').onclick = () => {
+    const txt = $('#paste').value;
+    preview = parseManifest(txt);
+    if (!preview.length) util.toast('No se detectaron waybills (≥14 dígitos)', 'bad');
+    renderPreview();
+  };
+  let ac = null;
+  $('#fileCancel').onclick = () => ac && ac.abort();
+  $('#file').onchange = async (e) => {
+    const files = Array.from(e.target.files); e.target.value = '';
+    if (!files.length) return;
+    ac = new AbortController(); $('#fileBox').hidden = false;
+    const r = await TcGo.ingesta.fromFiles(files, {
+      signal: ac.signal,
+      onStatus: (m) => { $('#fileMsg').textContent = m; },
+      onProgress: (p) => { $('#fileBar').style.width = Math.round(p * 100) + '%'; },
+    });
+    $('#fileBox').hidden = true;
+    const map = new Map(preview.map((p) => [p.codigo, p]));
+    TcGo.ingesta.merge(r.list, map);
+    preview = Array.from(map.values());
+    if (r.report.errors.length) util.toast(r.report.errors[0], 'bad');
+    util.toast(r.list.length + ' paquetes detectados' + (r.report.video ? ' · ' + r.report.video.blurry + ' fotogramas borrosos descartados' : ''), r.list.length ? 'ok' : 'bad');
+    renderPreview();
+  };
+
+  $('#doImport').onclick = async () => {
+    let added = 0, updated = 0;
+    preview.forEach((p) => {
+      const ex = j.paquetes.find((x) => x.codigo === p.codigo);
+      if (ex) {
+        if (p.addr && !ex.addr) ex.addr = p.addr;
+        if (p.dest && !ex.dest) ex.dest = p.dest;
+        if (p.tel && !ex.tel) ex.tel = p.tel;
+        if (p.peso_kg != null && ex.peso_kg == null) ex.peso_kg = p.peso_kg;
+        updated++;
+      } else {
+        j.paquetes.push({ id: util.uid(), codigo: p.codigo, addr: p.addr, dest: p.dest, tel: p.tel, peso_kg: p.peso_kg, bulto: 'normal',
+          scanned: false, addedAt: ++addedSeq, cp: norm.cpFromCode(p.codigo) });
+        added++;
+      }
+    });
+    M.assignKeys(j);
+    store.save();
+    util.toast(added + ' nuevos · ' + updated + ' actualizados', 'ok');
+    preview = []; $('#paste').value = ''; renderAll();
+    // Si ya hay ruta numerada, las paradas nuevas entran SIN renumerar
+    if ((j.paradas || []).some((s) => s.num != null)) runPlan('incremental');
+  };
+
+  /* ------------------------------------------------------------
+   * Planificación
+   * ------------------------------------------------------------ */
+  async function runPlan(mode) {
+    if (planning) return;
+    if (mode === 'full') {
+      const sc = j.paquetes.filter((p) => p.scanned).length;
+      if (sc && !confirm(sc + ' paquetes ya escaneados: si cambian de número saldrán en “Reetiquetar”. ¿Recalcular toda la ruta?')) return;
+    }
+    planning = true; planMsg = 'Preparando…'; planPct = 3; renderPlan();
+    try {
+      await route.plan(j, {
+        mode,
+        onProgress: (stage, d, t) => {
+          planMsg = stage === 'geo' ? 'Ubicando calles… ' + d + '/' + t : stage === 'osrm' ? 'Tiempos de conducción… ' + d + '/' + t : 'Optimizando ruta…';
+          planPct = stage === 'geo' ? 5 + (d / Math.max(1, t)) * 45 : stage === 'osrm' ? 50 + (d / Math.max(1, t)) * 40 : 95;
+          renderPlan();
+        },
+      });
+      util.toast(j.routeMeta.warning ? 'Ruta calculada con aviso' : 'Ruta lista', j.routeMeta.warning ? '' : 'ok');
+    } catch (e) { util.toast('Error: ' + (e.message || e), 'bad'); }
+    planning = false; renderAll();
+  }
+  $('#planFull').onclick = () => runPlan('full');
+  $('#planInc').onclick = () => runPlan('incremental');
+
+  function renderPlan() {
+    const m = j.routeMeta || {};
+    let h = '';
+    if (planning) h = '<div class="banner info"><span>' + esc(planMsg) + '</span><div class="progress" style="margin-top:8px"><i style="width:' + planPct + '%"></i></div></div>';
+    else {
+      if (m.warning) h += '<div class="banner warn" style="margin-bottom:10px">' + esc(m.warning) + ' <button class="btn sm" style="margin-left:8px" onclick="document.getElementById(\'planFull\').click()">Reintentar</button></div>';
+      if ((j.paradas || []).some((s) => s.num != null)) h += '<div class="banner ok" style="margin-bottom:10px">Ruta lista · <a href="index.html#ruta">Abrir ruta →</a></div>';
+    }
+    $('#planBox').innerHTML = h;
+  }
+
+  /* ------------------------------------------------------------
+   * Sin dirección + calles dudosas
+   * ------------------------------------------------------------ */
+  function renderNoAddr() {
+    const list = M.noAddress(j);
+    $('#noaddrCard').hidden = !list.length;
+    $('#naCount').textContent = list.length;
+    $('#naList').innerHTML = list.map((p) => '<div class="deliv" style="padding:10px 0"><div><b>…' + esc(String(p.codigo).slice(-4)) + '</b> <span class="chip info">CP ' + esc(p.cp || '¿?') + '</span>' +
+      (p.dest ? ' <span class="muted small">' + esc(p.dest) + '</span>' : '') + '</div>' +
+      '<div class="row" style="gap:8px"><input class="grow" data-na="' + p.id + '" placeholder="Calle y número"><button class="btn" data-mic="' + p.id + '">🎤</button><button class="btn pri" data-assign="' + p.id + '">Ubicar</button></div></div>').join('');
+  }
+  function renderDud() {
+    const list = (j.paradas || []).filter((s) => s.doubtful || s.lat == null);
+    $('#dudCard').hidden = !list.length;
+    $('#dudCount').textContent = list.length;
+    $('#dudList').innerHTML = list.map((s) => '<div class="deliv" style="padding:10px 0"><div><b>P' + (s.num == null ? '–' : s.num) + '</b> ' +
+      (s.lat == null ? '<span class="chip bad">sin ubicar</span>' : '<span class="chip warn">' + esc(s.conf || '') + '</span>') + '</div>' +
+      '<div class="row" style="gap:8px"><input class="grow" data-dd="' + esc(s.key) + '" value="' + esc(s.addr) + '"><button class="btn pri" data-fix="' + esc(s.key) + '">Guardar</button></div></div>').join('');
+  }
+  document.addEventListener('click', async (e) => {
+    const a = e.target.closest('[data-assign]'), mic = e.target.closest('[data-mic]'), fx = e.target.closest('[data-fix]');
+    if (mic) util.dictate(mic.parentElement.querySelector('input'), mic);
+    if (a) {
+      const inp = a.parentElement.querySelector('input');
+      if (!inp.value.trim()) return util.toast('Escribe la calle', 'bad');
+      util.toast('Ubicando…');
+      await route.assignAddress(j, a.dataset.assign, inp.value, {});
+      const p = j.paquetes.find((x) => x.id === a.dataset.assign);
+      if (p && p.scanned && !p.labelAtScan) { const l = M.label(j, p); if (l) { p.labelAtScan = { saca: l.saca, parada: l.parada }; store.save(); } }
+      renderAll();
+    }
+    if (fx) {
+      const inp = fx.parentElement.querySelector('input');
+      const ok = await route.correctStop(j, fx.dataset.fix, inp.value);
+      util.toast(ok ? 'Corregida' : 'No se pudo corregir', ok ? 'ok' : 'bad'); renderAll();
+    }
+  });
+
+  /* ------------------------------------------------------------
+   * Jornada / flota / datos
+   * ------------------------------------------------------------ */
+  function renderHeader() {
+    const js = Object.values(store.state.jornadas).sort((a, b) => b.fecha.localeCompare(a.fecha));
+    $('#jSel').innerHTML = js.map((x) => '<option value="' + x.id + '"' + (x.id === j.id ? ' selected' : '') + '>' + esc(x.fecha) + ' · ' + x.paquetes.length + ' paq.</option>').join('');
+    $('#fSel').innerHTML = store.state.flotas.map((f) => '<option value="' + f.id + '"' + (f.id === j.flota_id ? ' selected' : '') + '>' + esc(f.nombre) + '</option>').join('');
+    const sc = j.paquetes.filter((p) => p.scanned).length;
+    $('#jInfo').textContent = j.paquetes.length + ' paquetes · ' + (j.paradas || []).length + ' paradas · ' + sc + ' escaneados';
+    $('#routeInfo').textContent = j.routeMeta && j.routeMeta.at ? 'Último cálculo: ' + new Date(j.routeMeta.at).toLocaleString('es-ES') + ' · modo ' + (j.routeMeta.mode || '—') : 'Aún sin calcular.';
+  }
+  $('#jSel').onchange = (e) => { store.state.jornadaActiva = e.target.value; store.save(); j = store.jornada(); M.assignKeys(j); renderAll(); };
+  $('#fSel').onchange = (e) => {
+    const f = store.flota(e.target.value); if (!f) return;
+    j.flota_id = f.id; j.tarifa = JSON.parse(JSON.stringify(f)); store.state.flotaActiva = f.id; store.save(); util.toast('Flota aplicada a la jornada', 'ok');
+  };
+  $('#newJ').onclick = () => { j = store.newJornada(); renderAll(); util.toast('Jornada nueva creada', 'ok'); };
+  $('#exp').onclick = () => util.download('tcgo-jornada-' + j.fecha + '.json', JSON.stringify({ paquetes: j.paquetes.map((p) => ({ codigo: p.codigo, addr: p.addr, dest: p.dest, tel: p.tel, peso_kg: p.peso_kg })) }, null, 1), 'application/json');
+  $('#clear').onclick = () => {
+    if (!confirm('¿Vaciar paquetes, paradas y estados de esta jornada?')) return;
+    j.paquetes = []; j.paradas = []; j.entregas = {}; j.routeMeta = {}; store.save(); renderAll();
+  };
+
+  function renderAll() { renderHeader(); renderPlan(); renderNoAddr(); renderDud(); renderPreview(); }
+  M.assignKeys(j);
+  renderAll();
+})();
+</script>
+</body>
+</html>

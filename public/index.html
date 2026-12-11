@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#635bff">
+<title>TcGo · Reparto</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+</head>
+<body>
+<main class="wrap">
+
+  <!-- ===================== ESCANEAR ===================== -->
+  <section id="v-escanear" class="col" style="gap:12px">
+    <div id="result"></div>
+    <div class="card tight">
+      <div class="row sp">
+        <div class="stats" style="flex:1;grid-template-columns:repeat(3,1fr)" id="stats"></div>
+      </div>
+      <div class="progress" style="margin-top:10px"><i id="pbar"></i></div>
+    </div>
+
+    <div class="card">
+      <div class="row sp" style="margin-bottom:10px">
+        <h2>Escáner</h2>
+        <label class="row small muted" style="gap:8px;font-weight:600"><input type="checkbox" id="consulta" style="width:20px;min-height:20px"> Modo consulta</label>
+      </div>
+      <div id="reader"></div>
+      <div class="btns" style="margin-top:10px">
+        <button class="btn pri" id="camToggle">📷 Iniciar cámara</button>
+        <button class="btn" id="torch" hidden>🔦 Linterna</button>
+      </div>
+      <form id="manual" class="row" style="margin-top:10px;gap:8px" autocomplete="off">
+        <input id="manualInput" class="grow" placeholder="Últimos 4 / código / calle" enterkeyhint="search" autocapitalize="off">
+        <button class="btn pri" type="submit">Buscar</button>
+      </form>
+      <div class="tiny muted" style="margin-top:6px">Lee a la vez el código de barras 1D y el QR de la etiqueta. Bluetooth: escanea y pulsa Intro.</div>
+    </div>
+
+    <div id="noaddr"></div>
+    <div id="relabel"></div>
+  </section>
+
+  <!-- ===================== RUTA ===================== -->
+  <section id="v-ruta" class="col" style="gap:12px" hidden>
+    <div class="card tight">
+      <div class="row sp wrap-r" style="gap:8px">
+        <div class="seg grow" id="viewSeg" style="min-width:180px">
+          <button data-v="lista" class="on">Lista</button><button data-v="mapa">Mapa</button>
+        </div>
+        <button class="btn sm" id="recalc">↻ Recalcular ruta</button>
+      </div>
+      <div class="seg" id="filterSeg" style="margin-top:8px">
+        <button data-f="pend" class="on">Pendientes</button><button data-f="hechas">Hechas</button><button data-f="todas">Todas</button>
+      </div>
+    </div>
+    <div id="planStatus"></div>
+    <div id="nextStop"></div>
+    <div id="mapBox" hidden><div id="map"></div></div>
+    <div id="list" class="col" style="gap:12px"></div>
+  </section>
+</main>
+
+<script src="js/core.js"></script>
+<script src="js/supabase-client.js"></script>
+<script src="js/geo-cache.js"></script>
+<script src="js/routing-engine.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" defer></script>
+<script>
+(function () {
+  'use strict';
+  const { util, store, model: M, route, geo, norm } = TcGo;
+  const $ = util.$, esc = util.esc;
+  let j = store.jornada();
+  M.assignKeys(j);
+
+  let consulta = false, scanner = null, locked = false, torchOn = false;
+  let view = 'lista', filter = 'pend', res = null, corr = null, planning = false, planMsg = '';
+  let map = null, mapLayer = null;
+
+  TcGo.ui.mount('escanear', 'Reparto');
+
+  /* ---------------------------------------------------------
+   * Utilidades
+   * --------------------------------------------------------- */
+  const last4 = (p) => String(p.codigo).slice(-4);
+  const save = () => { store.save(); };
+  const ham = (a, b) => { let d = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++; return d; };
+  const stateChip = (e) => ({ entregado: '<span class="chip ok">Entregado</span>', incidencia: '<span class="chip warn">Incidencia</span>',
+    dir_mal: '<span class="chip bad">Dir. mal</span>' }[e] || '');
+
+  /** Extrae el waybill de un texto de código de barras o de un QR (URL, JSON, texto). */
+  function extractCode(text) {
+    const t = String(text || '');
+    const nums = t.match(/\d{12,24}/g);
+    if (nums) return nums.sort((a, b) => b.length - a.length)[0];
+    const d = t.replace(/\D/g, '');
+    return d.length >= 4 ? d : t.trim();
+  }
+
+  /** Busca paquete por código completo, últimos 4+ dígitos, o aproximado (≤2 dígitos, códigos ≥14). */
+  function findPackages(digits) {
+    const all = j.paquetes;
+    const exact = all.find((p) => p.codigo === digits);
+    if (exact) return { list: [exact] };
+    if (digits.length >= 14) {
+      const inc = all.filter((p) => digits.includes(p.codigo) || p.codigo.includes(digits));
+      if (inc.length === 1) return { list: inc };
+      const c = all.filter((p) => p.codigo.length === digits.length && ham(p.codigo, digits) <= 2);
+      if (c.length === 1) return { list: c, approx: true };
+      return { list: c, ambiguous: c.length > 1 };
+    }
+    if (digits.length >= 4) {
+      const s = all.filter((p) => p.codigo.endsWith(digits));
+      return { list: s, ambiguous: s.length > 1 };
+    }
+    return { list: [] };
+  }
+
+  /* ---------------------------------------------------------
+   * ESCANEAR
+   * --------------------------------------------------------- */
+  function renderStats() {
+    const tot = j.paquetes.length;
+    const esc_ = j.paquetes.filter((p) => p.scanned).length;
+    const ents = {};
+    j.paquetes.forEach((p) => { if (p.entregaKey) ents[p.entregaKey] = 1; });
+    const keys = Object.keys(ents);
+    const done = keys.filter((k) => j.entregas[k] && j.entregas[k].estado === 'entregado').length;
+    $('#stats').innerHTML =
+      '<div class="stat"><span class="muted tiny">ESCANEADOS</span><b class="mono">' + esc_ + '/' + tot + '</b></div>' +
+      '<div class="stat"><span class="muted tiny">PARADAS</span><b class="mono">' + (j.paradas || []).length + '</b></div>' +
+      '<div class="stat"><span class="muted tiny">ENTREGADAS</span><b class="mono">' + done + '/' + keys.length + '</b></div>';
+    $('#pbar').style.width = (tot ? (esc_ / tot) * 100 : 0) + '%';
+  }
+
+  function bigLabel(l) {
+    return '<div class="big-row"><div class="big"><small>SACA</small><b>' + (l && l.saca != null ? l.saca : '–') + '</b></div>' +
+      '<div class="big"><small>PARADA</small><b>' + (l && l.parada != null ? l.parada : '–') + '</b></div></div>';
+  }
+
+  function renderResult() {
+    const box = $('#result');
+    if (!res) { box.innerHTML = ''; return; }
+    if (res.kind === 'unknown') {
+      box.innerHTML = '<div class="result warn"><div class="chip warn">NO ESTÁ EN EL MANIFIESTO</div>' +
+        '<h2 style="margin:10px 0 4px">…' + esc(String(res.code).slice(-6)) + '</h2>' +
+        '<div class="muted small">CP detectado: <b>' + esc(norm.cpFromCode(res.code) || '¿?') + '</b></div>' +
+        '<div class="btns" style="margin-top:12px"><button class="btn pri" data-act="addUnknown">Añadir como sin dirección</button>' +
+        '<button class="btn" data-act="next">Escanear siguiente</button></div></div>';
+      return;
+    }
+    if (res.kind === 'list') {
+      box.innerHTML = '<div class="card"><h3>' + esc(res.title) + '</h3><div class="col" style="margin-top:8px">' +
+        res.items.map((p) => {
+          const l = M.label(j, p);
+          return '<button class="btn block" style="justify-content:space-between;text-align:left" data-act="pick" data-id="' + p.id + '">' +
+            '<span>…' + esc(last4(p)) + ' · ' + esc((p.dest || p.addr || 'Sin dirección').slice(0, 34)) + '</span>' +
+            '<span class="chip pri">' + (l ? 'S' + l.saca + ' · P' + l.text : '—') + '</span></button>';
+        }).join('') + '</div></div>';
+      return;
+    }
+    const p = j.paquetes.find((x) => x.id === res.id);
+    if (!p) { box.innerHTML = ''; return; }
+    const l = M.label(j, p);
+    const stop = p.stopKey && M.stop(j, p.stopKey);
+    const d = stop && M.deliveries(j, stop.key).find((x) => x.key === p.entregaKey);
+    let cls = 'ok', top = '<div class="chip ok">ESCANEADO ✓</div>';
+    if (res.kind === 'dup') { cls = 'dup'; top = '<div class="dup-banner">YA ESCANEADO</div>'; }
+    if (res.kind === 'consulta') { cls = 'info'; top = '<div class="chip info">CONSULTA · no se registra</div>'; }
+    if (!stop) { cls = 'warn'; top = '<div class="chip warn">SIN DIRECCIÓN · CP ' + esc(p.cp || '¿?') + '</div>'; }
+    box.innerHTML = '<div class="result ' + cls + '">' + top +
+      (stop ? bigLabel(l) : '<div style="height:10px"></div>') +
+      '<div><b>' + (stop ? esc((l ? l.text : '') + (d && d.dest ? ' · ' + d.dest : '')) : '…' + esc(last4(p))) + '</b>' +
+      (d ? ' <span class="muted">(' + d.pkgs.length + ' paq.)</span>' : '') + '</div>' +
+      '<div class="muted small">' + esc(stop ? stop.addr : 'Dicta o escribe la calle') + ' · …' + esc(last4(p)) + (res.approx ? ' · lectura aproximada' : '') + '</div>' +
+      (!stop ? '<div class="row" style="margin-top:12px;gap:8px"><input id="assignIn" class="grow" placeholder="Calle y número"><button class="btn" id="assignMic" data-act="mic">🎤</button></div>' +
+        '<button class="btn pri block" style="margin-top:8px" data-act="assign" data-id="' + p.id + '">Guardar y ubicar en la ruta</button>' : '') +
+      '<button class="btn pri xl block" style="margin-top:12px" data-act="next">Escanear siguiente paquete</button></div>';
+  }
+
+  function showPackage(p, kind, approx) { res = { kind, id: p.id, approx }; renderResult(); }
+
+  function handleCode(raw, source) {
+    const code = extractCode(raw);
+    const r = findPackages(code.replace(/\D/g, '') || code);
+    if (!r.list.length) {
+      util.vibrate([120, 60, 120]);
+      res = { kind: 'unknown', code }; renderResult(); pauseCam(); return;
+    }
+    if (r.ambiguous) {
+      res = { kind: 'list', title: 'Varios paquetes coinciden: elige', items: r.list.slice(0, 8) }; renderResult(); pauseCam(); return;
+    }
+    registerScan(r.list[0], r.approx);
+  }
+
+  function registerScan(p, approx) {
+    pauseCam();
+    if (consulta) { showPackage(p, 'consulta', approx); return; }
+    if (p.scanned) { util.vibrate([260, 90, 260]); showPackage(p, 'dup', approx); return; }
+    p.scanned = true;
+    p.scannedAt = new Date().toISOString();
+    const l = M.label(j, p);
+    p.labelAtScan = l ? { saca: l.saca, parada: l.parada } : null;
+    util.vibrate(60);
+    save();
+    showPackage(p, 'ok', approx);
+    renderAll();
+  }
+
+  /* ---- cámara ---- */
+  async function startCam() {
+    if (scanner) { try { scanner.resume(); } catch (e) { /* noop */ } return; }
+    if (!window.Html5Qrcode) { util.toast('Cargando escáner… reintenta en un momento', 'bad'); return; }
+    const F = Html5QrcodeSupportedFormats;
+    scanner = new Html5Qrcode('reader', {
+      verbose: false,
+      experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+      // 1D (código largo superior) + QR (derecha de la etiqueta Cainiao) a la vez
+      formatsToSupport: [F.QR_CODE, F.CODE_128, F.CODE_39, F.CODE_93, F.ITF, F.EAN_13, F.EAN_8, F.CODABAR, F.UPC_A, F.DATA_MATRIX],
+    });
+    try {
+      // Sin qrbox: se analiza TODO el fotograma, así 1D y QR se leen simultáneamente aunque estén arrugados.
+      await scanner.start({ facingMode: 'environment' }, { fps: 15, disableFlip: false }, (txt) => {
+        if (locked) return;
+        locked = true;
+        handleCode(txt, 'cam');
+      }, () => {});
+      $('#camToggle').textContent = '⏹ Detener cámara';
+      try { const caps = scanner.getRunningTrackCapabilities(); if (caps && caps.torch) $('#torch').hidden = false; } catch (e) { /* noop */ }
+    } catch (e) {
+      scanner = null;
+      util.toast('No se pudo abrir la cámara. Usa la entrada manual.', 'bad');
+    }
+  }
+  function pauseCam() { if (scanner) { try { scanner.pause(true); } catch (e) { /* noop */ } } }
+  async function stopCam() {
+    if (!scanner) return;
+    try { await scanner.stop(); scanner.clear(); } catch (e) { /* noop */ }
+    scanner = null; locked = false;
+    $('#camToggle').textContent = '📷 Iniciar cámara';
+    $('#torch').hidden = true;
+  }
+  function nextScan() {
+    res = null; locked = false; renderResult();
+    if (scanner) { try { scanner.resume(); } catch (e) { /* noop */ } }
+    else { $('#manualInput').value = ''; $('#manualInput').focus(); }
+  }
+
+  $('#camToggle').onclick = () => (scanner ? stopCam() : startCam());
+  $('#torch').onclick = async () => {
+    try { torchOn = !torchOn; await scanner.applyVideoConstraints({ advanced: [{ torch: torchOn }] }); } catch (e) { util.toast('Linterna no disponible', 'bad'); }
+  };
+  $('#consulta').onchange = (e) => { consulta = e.target.checked; util.toast(consulta ? 'Modo consulta: no registra escaneos' : 'Modo escaneo normal'); };
+
+  /* ---- entrada manual / Bluetooth ---- */
+  $('#manual').onsubmit = (e) => {
+    e.preventDefault();
+    const v = $('#manualInput').value.trim();
+    if (!v) return;
+    if (/^\d+$/.test(v) || (/^[A-Za-z0-9]{10,}$/.test(v) && /\d{8}/.test(v))) {
+      handleCodeManual(v.replace(/\D/g, '') || v);
+    } else searchStreet(v);
+    $('#manualInput').value = '';
+  };
+  function handleCodeManual(code) {
+    if (code.length < 4) return util.toast('Mínimo 4 dígitos', 'bad');
+    handleCode(code, 'manual');
+  }
+  function searchStreet(q) {
+    const toks = norm.streetTokens(q);
+    const hits = j.paquetes.filter((p) => {
+      const t = norm.streetTokens(p.addr || '').concat(norm.text(p.dest || '').split(' '));
+      return toks.length && toks.every((x) => t.some((y) => y.includes(x)));
+    });
+    if (!hits.length) { res = { kind: 'list', title: 'Sin resultados para “' + q + '”', items: [] }; renderResult(); return; }
+    res = { kind: 'list', title: hits.length + ' paquete(s) en “' + q + '”', items: hits.slice(0, 12), consult: true };
+    renderResult();
+  }
+
+  /* ---- sin dirección ---- */
+  function renderNoAddr() {
+    const list = M.noAddress(j);
+    const box = $('#noaddr');
+    if (!list.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="card"><div class="row sp"><h3>Sin dirección</h3><span class="chip warn">' + list.length + '</span></div>' +
+      '<div class="muted small" style="margin:4px 0 8px">No ocupan numeración. Al asignar calle se insertan en la ruta sin renumerar.</div>' +
+      list.map((p) => '<div class="deliv" style="padding:10px 0"><div class="row sp"><div><b>…' + esc(last4(p)) + '</b> <span class="chip info">CP ' + esc(p.cp || '¿?') + '</span>' +
+        (p.scanned ? ' <span class="chip ok">escaneado</span>' : '') + '</div></div>' +
+        '<div class="row" style="gap:8px"><input class="grow na-in" data-id="' + p.id + '" placeholder="Calle y número"><button class="btn" data-act="mic2" data-id="' + p.id + '">🎤</button>' +
+        '<button class="btn pri" data-act="assign2" data-id="' + p.id + '">Ubicar</button></div></div>').join('') + '</div>';
+  }
+
+  /* ---- reetiquetar ---- */
+  function renderRelabel() {
+    const list = M.relabels(j);
+    const box = $('#relabel');
+    if (!list.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="card" style="border-color:#fecaca"><div class="row sp"><h3>Reetiquetar</h3><span class="chip bad">' + list.length + '</span></div>' +
+      '<div class="muted small" style="margin:4px 0 8px">Paquetes ya escaneados cuyo número cambió al recalcular.</div>' +
+      list.map((r) => '<div class="row sp" style="padding:8px 0;border-top:1px solid var(--line)"><div><b>…' + esc(last4(r.p)) + '</b> <span class="muted small">' + esc((r.p.dest || r.p.addr || '').slice(0, 26)) + '</span>' +
+        '<div class="small">Saca ' + r.from.saca + ' · P' + r.from.parada + ' <b>→</b> <b>Saca ' + r.to.saca + ' · P' + r.to.text + '</b></div></div>' +
+        '<button class="btn sm ok" data-act="relabelDone" data-id="' + r.p.id + '">Hecho</button></div>').join('') + '</div>';
+  }
+
+  /* ---------------------------------------------------------
+   * RUTA
+   * --------------------------------------------------------- */
+  function pendingDeliveries(s) { return M.deliveries(j, s.key).filter((d) => d.estado === 'pendiente'); }
+
+  function renderPlanStatus() {
+    const m = j.routeMeta || {};
+    let h = '';
+    if (planning) h += '<div class="banner info"><div class="row sp"><span>' + esc(planMsg) + '</span></div><div class="progress" style="margin-top:8px"><i id="planbar" style="width:' + (window._planPct || 0) + '%"></i></div></div>';
+    else {
+      if (!(j.paradas || []).some((s) => s.num != null) && j.paquetes.some((p) => p.stopKey)) h += '<div class="banner warn">Ruta sin calcular. <button class="btn sm pri" data-act="recalc">Calcular ahora</button></div>';
+      if (m.warning) h += '<div class="banner warn"><div>' + esc(m.warning) + '</div><button class="btn sm" style="margin-top:8px" data-act="recalc">Reintentar</button></div>';
+      if (m.unlocated) h += '<div class="banner bad">' + m.unlocated + ' parada(s) sin ubicar: pulsa “corregir calle”.</div>';
+    }
+    $('#planStatus').innerHTML = h;
+  }
+
+  function renderNext() {
+    const s = M.sortedStops(j).find((x) => x.num != null && pendingDeliveries(x).length);
+    $('#nextStop').innerHTML = !s ? '' :
+      '<div class="card" style="background:var(--pri-s);border-color:#d9dbff"><div class="row sp"><div><div class="tiny muted" style="font-weight:700">SIGUIENTE</div><b>Parada ' + s.num + ' · Saca ' + s.saca + '</b><div class="small">' + esc(s.addr) + '</div></div>' +
+      '<button class="btn pri" data-act="nav" data-key="' + esc(s.key) + '">Navegar</button></div></div>';
+  }
+
+  function deliveryHtml(s, d) {
+    const done = d.estado !== 'pendiente';
+    const tag = (s.num != null ? s.num : '') + d.letter;
+    const pk = d.pkgs.map((p) => '<div class="pk"><span class="mono">…' + esc(last4(p)) + '</span>' + (p.scanned ? '<span class="chip ok">✓</span>' : '<span class="chip">sin escanear</span>') +
+      '<button class="chip ' + (p.bulto === 'pesado' ? 'warn' : '') + '" style="border:0;cursor:pointer" data-act="bulto" data-id="' + p.id + '">' + (p.bulto === 'pesado' ? 'Voluminoso/Pesado' : 'Normal') + '</button>' +
+      '<input type="number" inputmode="decimal" step="0.1" min="0" placeholder="kg" value="' + (p.peso_kg == null ? '' : esc(p.peso_kg)) + '" data-act="peso" data-id="' + p.id + '"></div>').join('');
+    return '<div class="deliv ' + (done ? 'done' : '') + '"><div class="t"><div><b>' + esc(tag) + (d.dest ? ' · ' + esc(d.dest) : '') + '</b> ' +
+      '<span class="chip">' + d.pkgs.length + ' paq.</span> ' + stateChip(d.estado) + '</div></div>' +
+      (done ? '<button class="btn sm" data-act="undo" data-ekey="' + esc(d.key) + '">↩ Deshacer</button>' :
+        '<div class="btns"><button class="btn ok" data-act="est" data-st="entregado" data-ekey="' + esc(d.key) + '">Entregado</button>' +
+        '<button class="btn warn" data-act="est" data-st="incidencia" data-ekey="' + esc(d.key) + '">Incidencia</button>' +
+        '<button class="btn bad" data-act="est" data-st="dir_mal" data-ekey="' + esc(d.key) + '">Dir. mal</button></div>') +
+      (d.phone ? '<div class="btns"><button class="btn" data-act="call" data-tel="' + esc(d.phone) + '">📞 Llamar</button><button class="btn" data-act="wa" data-tel="' + esc(d.phone) + '">💬 WhatsApp</button></div>' : '') +
+      '<details><summary>Paquetes · peso / tamaño</summary>' + pk + '</details></div>';
+  }
+
+  function renderList() {
+    const stops = M.sortedStops(j).filter((s) => s.num != null);
+    const box = $('#list');
+    if (!j.paquetes.length) {
+      box.innerHTML = '<div class="card"><h3>Sin paquetes</h3><p class="muted">Carga el manifiesto en <a href="ingesta.html">Ingesta</a>.</p></div>'; return;
+    }
+    const html = stops.map((s) => {
+      const ds = M.deliveries(j, s.key);
+      const pend = ds.filter((d) => d.estado === 'pendiente');
+      const allDone = pend.length === 0;
+      if (filter === 'pend' && allDone) return '';
+      if (filter === 'hechas' && !ds.some((d) => d.estado !== 'pendiente')) return '';
+      const shown = filter === 'pend' ? pend : filter === 'hechas' ? ds.filter((d) => d.estado !== 'pendiente') : ds;
+      const np = ds.reduce((a, d) => a + d.pkgs.length, 0);
+      const pin = s.lat == null ? '<button class="pin" data-act="corr" data-key="' + esc(s.key) + '">📍? sin ubicar · corregir</button>' :
+        s.doubtful ? '<button class="pin" data-act="corr" data-key="' + esc(s.key) + '">📍? ✎ corregir calle</button>' : '';
+      const form = corr === s.key ? '<div class="deliv"><div class="small muted">Edita la dirección <b>o pega coordenadas</b> copiadas de Google Maps (p. ej. 39.2016975, -0.3065477)</div>' +
+        '<input id="corrIn" value="' + esc(s.addr) + '"><div class="btns"><button class="btn pri" data-act="corrSave" data-key="' + esc(s.key) + '">Guardar</button><button class="btn" data-act="corrCancel">Cancelar</button><button class="btn" data-act="mic3">🎤</button></div></div>' : '';
+      return '<article class="card stop ' + (allDone ? 'done' : '') + '"><div class="stop-h"><div class="num"><span><small>PARADA</small>' + s.num + '</span></div>' +
+        '<div class="grow"><div class="stop-addr">' + esc(s.addr) + '</div><div class="muted small">Saca ' + s.saca + ' · ' + np + ' paq. · ' + ds.length + ' entrega' + (ds.length > 1 ? 's' : '') + ' · CP ' + esc(s.cp || '') + '</div><div style="margin-top:4px">' + pin + '</div></div>' +
+        '<button class="btn pri sm" data-act="nav" data-key="' + esc(s.key) + '">Navegar</button></div>' + form +
+        shown.map((d) => deliveryHtml(s, d)).join('') + '</article>';
+    }).join('');
+    box.innerHTML = html || '<div class="card"><h3>' + (filter === 'pend' ? '¡Todo entregado! 🎉' : 'Nada que mostrar') + '</h3></div>';
+  }
+
+  /* ---- mapa ---- */
+  function renderMap() {
+    if (!window.L) { util.toast('Cargando mapa…'); setTimeout(renderMap, 600); return; }
+    if (!map) {
+      map = L.map('map', { zoomControl: true }).setView([39.2, -0.31], 12);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+    }
+    if (mapLayer) mapLayer.remove();
+    mapLayer = L.layerGroup().addTo(map);
+    const stops = M.sortedStops(j).filter((s) => s.lat != null && s.num != null);
+    const pts = [];
+    stops.forEach((s) => {
+      const pend = pendingDeliveries(s).length;
+      const col = !pend ? '#15803d' : s.doubtful ? '#d97706' : '#635bff';
+      const icon = L.divIcon({ className: '', iconSize: [30, 30], iconAnchor: [15, 15],
+        html: '<div style="width:30px;height:30px;border-radius:50%;background:' + col + ';color:#fff;font:700 12px sans-serif;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)">' + s.num + '</div>' });
+      L.marker([s.lat, s.lng], { icon }).addTo(mapLayer).bindPopup('<b>Parada ' + s.num + ' · Saca ' + s.saca + '</b><br>' + esc(s.addr) +
+        '<br><a href="' + util.mapsUrl(s.lat, s.lng) + '" target="_blank" rel="noopener">Navegar (Google Maps)</a>');
+      pts.push([s.lat, s.lng]);
+    });
+    if (pts.length > 1) L.polyline(pts, { color: '#635bff', weight: 3, opacity: .55, dashArray: '6 6' }).addTo(mapLayer);
+    if (pts.length) map.fitBounds(pts, { padding: [24, 24] });
+    setTimeout(() => map.invalidateSize(), 150);
+  }
+
+  /* ---------------------------------------------------------
+   * Planificación
+   * --------------------------------------------------------- */
+  async function runPlan(mode) {
+    if (planning) return;
+    if (mode === 'full') {
+      const sc = j.paquetes.filter((p) => p.scanned).length;
+      if (sc && !confirm(sc + ' paquetes ya escaneados. Si cambian de número saldrán en “Reetiquetar”. ¿Recalcular la ruta completa?')) return;
+    }
+    planning = true; planMsg = 'Preparando…'; window._planPct = 3; renderPlanStatus();
+    try {
+      await route.plan(j, {
+        mode,
+        onProgress: (stage, d, t) => {
+          planMsg = stage === 'geo' ? 'Ubicando calles… ' + d + '/' + t : stage === 'osrm' ? 'Calculando tiempos reales de conducción… ' + d + '/' + t : 'Optimizando ruta…';
+          window._planPct = stage === 'geo' ? 5 + (d / Math.max(1, t)) * 45 : stage === 'osrm' ? 50 + (d / Math.max(1, t)) * 40 : 95;
+          const b = $('#planbar'); if (b) b.style.width = window._planPct + '%';
+          const m = $('#planStatus .banner span'); if (m) m.textContent = planMsg;
+        },
+      });
+      util.toast(j.routeMeta.warning ? 'Ruta calculada con aviso' : 'Ruta lista', j.routeMeta.warning ? '' : 'ok');
+    } catch (e) {
+      util.toast('Error al planificar: ' + (e.message || e), 'bad');
+    }
+    planning = false;
+    renderAll();
+  }
+
+  /* ---------------------------------------------------------
+   * Eventos (delegación)
+   * --------------------------------------------------------- */
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    const pkg = b.dataset.id && j.paquetes.find((p) => p.id === b.dataset.id);
+    const stop = b.dataset.key && M.stop(j, b.dataset.key);
+    switch (act) {
+      case 'next': nextScan(); break;
+      case 'pick': if (pkg) { const asQuery = consulta || (res && res.consult); res = null; if (asQuery) showPackage(pkg, 'consulta'); else registerScan(pkg); } break;
+      case 'addUnknown': {
+        const code = res.code;
+        const np = { id: util.uid(), codigo: code, addr: '', dest: '', tel: '', peso_kg: null, bulto: 'normal', addedAt: Date.now(), cp: norm.cpFromCode(code) };
+        j.paquetes.push(np); M.assignKeys(j); save();
+        registerScan(np); break;
+      }
+      case 'mic': util.dictate($('#assignIn'), b); break;
+      case 'mic2': util.dictate(b.parentElement.querySelector('input'), b); break;
+      case 'mic3': util.dictate($('#corrIn'), b); break;
+      case 'assign': await assign(b.dataset.id, $('#assignIn').value); break;
+      case 'assign2': await assign(b.dataset.id, b.parentElement.querySelector('input').value); break;
+      case 'relabelDone': if (pkg) { const l = M.label(j, pkg); pkg.labelAtScan = l ? { saca: l.saca, parada: l.parada } : null; save(); renderRelabel(); } break;
+      case 'recalc': runPlan('full'); break;
+      case 'nav': if (stop) util.navigate(stop.lat, stop.lng); break;
+      case 'est': { const en = store.entrega(j, b.dataset.ekey); en.estado = b.dataset.st; en.at = new Date().toISOString(); save(); renderAll(); break; }
+      case 'undo': { const en = store.entrega(j, b.dataset.ekey); en.estado = 'pendiente'; en.at = null; save(); renderAll(); break; }
+      case 'call': util.call(b.dataset.tel); break;
+      case 'wa': util.whatsapp(b.dataset.tel); break;
+      case 'bulto': if (pkg) { pkg.bulto = pkg.bulto === 'pesado' ? 'normal' : 'pesado'; save(); renderList(); } break;
+      case 'corr': corr = b.dataset.key; renderList(); break;
+      case 'corrCancel': corr = null; renderList(); break;
+      case 'corrSave': {
+        const ok = await route.correctStop(j, b.dataset.key, $('#corrIn').value);
+        corr = null; util.toast(ok ? 'Calle corregida' : 'No se pudo corregir', ok ? 'ok' : 'bad'); renderAll(); break;
+      }
+      default: break;
+    }
+  });
+  document.addEventListener('change', (e) => {
+    if (e.target.dataset && e.target.dataset.act === 'peso') {
+      const p = j.paquetes.find((x) => x.id === e.target.dataset.id);
+      if (p) { p.peso_kg = e.target.value === '' ? null : parseFloat(e.target.value); save(); }
+    }
+  });
+
+  async function assign(id, text) {
+    if (!String(text || '').trim()) return util.toast('Escribe la calle', 'bad');
+    util.toast('Ubicando…');
+    await route.assignAddress(j, id, text, {});
+    const p = j.paquetes.find((x) => x.id === id);
+    if (p && p.scanned && !p.labelAtScan) { const l = M.label(j, p); if (l) { p.labelAtScan = { saca: l.saca, parada: l.parada }; save(); } }
+    if (p && p.stopKey) { res = { kind: 'ok', id: p.id }; } else res = null;
+    renderAll();
+  }
+
+  $('#viewSeg').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    view = b.dataset.v;
+    util.$$('#viewSeg button').forEach((x) => x.classList.toggle('on', x === b));
+    renderAll();
+  };
+  $('#filterSeg').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    filter = b.dataset.f;
+    util.$$('#filterSeg button').forEach((x) => x.classList.toggle('on', x === b));
+    renderList();
+  };
+  $('#recalc').onclick = () => runPlan('full');
+
+  /* ---------------------------------------------------------
+   * Navegación entre vistas (hash)
+   * --------------------------------------------------------- */
+  function route_() {
+    const h = (location.hash || '#escanear').replace('#', '');
+    const r = h === 'ruta' ? 'ruta' : 'escanear';
+    $('#v-escanear').hidden = r !== 'escanear';
+    $('#v-ruta').hidden = r !== 'ruta';
+    TcGo.ui.setActive(r);
+    if (r !== 'escanear') pauseCam(); else if (scanner && !res) { try { scanner.resume(); } catch (e) { /* noop */ } }
+    renderAll();
+  }
+  window.addEventListener('hashchange', route_);
+
+  function renderAll() {
+    renderStats();
+    renderResult();
+    renderNoAddr(); renderRelabel();
+    renderPlanStatus(); renderNext();
+    $('#mapBox').hidden = view !== 'mapa';
+    $('#list').hidden = view === 'mapa';
+    if (view === 'mapa' && !$('#v-ruta').hidden) renderMap(); else renderList();
+  }
+
+  window.addEventListener('beforeunload', () => { try { scanner && scanner.stop(); } catch (e) { /* noop */ } });
+  route_();
+})();
+</script>
+</body>
+</html>

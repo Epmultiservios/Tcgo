@@ -1,0 +1,32 @@
+name: Deploy TcGo a Firebase Hosting
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: deploy-tcgo
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tests del motor (normalización, facturación, ruta, ingesta)
+        run: |
+          node tests/engine.test.js
+          node tests/plan.test.js
+          node tests/parser.test.js
+      - name: Credenciales Firebase
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT || secrets.FIREBASE_SERVICE_ACCOUNT_TCFISCAL_C8A78 }}
+        run: |
+          test -n "$SA" || { echo "::error::Falta el secreto FIREBASE_SERVICE_ACCOUNT (JSON de la cuenta de servicio)"; exit 1; }
+          printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+      - name: Crear el sitio de Hosting de TcGo (idempotente; no toca TC Fiscal)
+        run: npx -y firebase-tools@13 hosting:sites:create tcgo-epmultiservios --project tcfiscal-c8a78 || true
+      - name: Desplegar public/ -> https://tcgo-epmultiservios.web.app
+        run: npx -y firebase-tools@13 deploy --only hosting --project tcfiscal-c8a78 --non-interactive

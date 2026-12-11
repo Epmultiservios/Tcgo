@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#635bff">
+<title>TcGo · Tarifas</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<main class="wrap">
+
+  <div class="card">
+    <div class="row sp wrap-r" style="gap:8px">
+      <h2>Flotas / empresas</h2>
+      <button class="btn sm" id="addF">+ Nueva flota</button>
+    </div>
+    <label class="f" style="margin-top:12px">Flota activa<select id="fSel"></select></label>
+  </div>
+
+  <div class="card col" id="fForm" style="gap:12px">
+    <h2>Tarifas</h2>
+    <label class="f">Nombre<input id="nombre"></label>
+    <div class="grid2">
+      <label class="f">Entrega principal (€)<input id="tp" type="number" inputmode="decimal" step="0.01" min="0"></label>
+      <label class="f">Paquete adicional, mismo destinatario (€)<input id="ta" type="number" inputmode="decimal" step="0.01" min="0"></label>
+    </div>
+    <div class="grid3">
+      <label class="f">Umbral pesado (kg)<input id="um" type="number" inputmode="decimal" step="0.1" min="0"></label>
+      <label class="f">Suplemento voluminoso/pesado (€)<input id="sp" type="number" inputmode="decimal" step="0.01" min="0"></label>
+      <label class="f">Extra por kg sobre umbral (€)<input id="sk" type="number" inputmode="decimal" step="0.01" min="0"></label>
+    </div>
+    <div class="banner info small">
+      <b>Cómo se cobra:</b> misma dirección + <u>distinto</u> destinatario = cada uno paga su entrega principal. Misma dirección + <u>mismo</u> destinatario = 1.º a principal, 2.º, 3.º… a paquete adicional. Un bulto marcado “Voluminoso/Pesado” (o con peso &gt; umbral) suma el suplemento.
+    </div>
+    <h3>Reparto</h3>
+    <div class="grid2">
+      <label class="f">Nº de sacas<input id="ns" type="number" inputmode="numeric" min="1" max="20"></label>
+      <label class="f">&nbsp;<span class="small" style="font-weight:400">Las sacas son tramos consecutivos de la ruta.</span></label>
+    </div>
+    <label class="f">Punto de retorno fijo (destino final de la ruta)
+      <input id="rt" placeholder="Calle Pico Calderón 1, 46017 Valencia">
+    </label>
+    <div class="grid2">
+      <label class="f">Latitud<input id="rlat" inputmode="decimal"></label>
+      <label class="f">Longitud<input id="rlng" inputmode="decimal"></label>
+    </div>
+    <div class="btns">
+      <button class="btn" id="geoR">📍 Ubicar dirección</button>
+      <button class="btn" id="pasteR">Pegar “lat, lng”</button>
+    </div>
+    <label class="row small" style="gap:8px"><input type="checkbox" id="applyJ" checked style="width:20px;min-height:20px"> Aplicar también a la jornada activa</label>
+    <button class="btn pri xl block" id="saveF">Guardar flota</button>
+    <button class="btn bad block" id="delF">Eliminar flota</button>
+  </div>
+
+  <div class="card col" style="gap:12px">
+    <h2>Enrutamiento</h2>
+    <label class="f">Servidor OSRM (Table API)<input id="osrm" placeholder="https://router.project-osrm.org"></label>
+    <div class="tiny muted">El servidor público es de uso razonable. Para producción usa tu propio OSRM (Docker <code>osrm-routed</code>, perfil car) o un proveedor compatible con <code>/table/v1/driving</code>.</div>
+    <button class="btn" id="saveO">Guardar</button>
+  </div>
+
+  <div class="card col" style="gap:12px">
+    <div class="row sp"><h2>Conexión Supabase</h2><span class="pill" id="dbPill"></span></div>
+    <label class="f">Project URL<input id="sbUrl" placeholder="https://xxxx.supabase.co" autocapitalize="off"></label>
+    <label class="f">Anon / publishable key<input id="sbKey" placeholder="eyJ…" autocapitalize="off"></label>
+    <div class="tiny muted">Ejecuta <code>sql/schema.sql</code> en el SQL Editor y activa <b>Allow anonymous sign-ins</b> en Authentication. Sin credenciales, TcGo funciona 100 % local.</div>
+    <div class="btns">
+      <button class="btn pri" id="saveS">Guardar y sincronizar</button>
+      <button class="btn" id="testS">Probar conexión</button>
+    </div>
+    <div id="dbMsg" class="small muted"></div>
+  </div>
+
+  <div class="card col" style="gap:10px">
+    <h2>Caché local</h2>
+    <div class="small muted" id="cacheInfo"></div>
+    <button class="btn bad" id="clearGeo">Vaciar caché de calles</button>
+  </div>
+</main>
+
+<script src="js/core.js"></script>
+<script src="js/supabase-client.js"></script>
+<script src="js/geo-cache.js"></script>
+<script src="js/routing-engine.js"></script>
+<script>
+(function () {
+  'use strict';
+  const { util, store, geo } = TcGo;
+  const $ = util.$, esc = util.esc;
+  TcGo.ui.mount('tarifas', 'Tarifas y ajustes');
+
+  const cur = () => store.activeFlota();
+  const num = (v) => { const n = parseFloat(String(v).replace(',', '.')); return isFinite(n) ? n : 0; };
+
+  function fill() {
+    const s = store.state, f = cur();
+    $('#fSel').innerHTML = s.flotas.map((x) => '<option value="' + x.id + '"' + (x.id === f.id ? ' selected' : '') + '>' + esc(x.nombre) + '</option>').join('');
+    $('#nombre').value = f.nombre; $('#tp').value = f.tarifa_principal; $('#ta').value = f.tarifa_adicional;
+    $('#um').value = f.umbral_kg; $('#sp').value = f.supl_pesado; $('#sk').value = f.supl_extra_kg; $('#ns').value = f.num_sacas;
+    $('#rt').value = (f.retorno && f.retorno.texto) || ''; $('#rlat').value = (f.retorno && f.retorno.lat) ?? ''; $('#rlng').value = (f.retorno && f.retorno.lng) ?? '';
+    $('#osrm').value = (s.cfg && s.cfg.osrm) || '';
+    const c = TcGo.db.cfg(); $('#sbUrl').value = c.url || ''; $('#sbKey').value = c.anonKey || '';
+    $('#cacheInfo').textContent = geo.size() + ' calles en caché · ' + TcGo.db.pending() + ' cambios pendientes de sincronizar';
+    pill();
+  }
+  function pill() { const s = TcGo.db.statusInfo(); const el = $('#dbPill'); el.textContent = s.text; el.className = 'pill ' + (s.cls || ''); }
+
+  $('#fSel').onchange = (e) => { store.state.flotaActiva = e.target.value; store.save(); fill(); };
+  $('#addF').onclick = () => {
+    const f = store.newFlota('Nueva flota'); store.state.flotas.push(f); store.state.flotaActiva = f.id; store.save(); fill(); $('#nombre').focus();
+  };
+  $('#delF').onclick = () => {
+    if (store.state.flotas.length < 2) return util.toast('Debe quedar al menos una flota', 'bad');
+    if (!confirm('¿Eliminar la flota “' + cur().nombre + '”? Las jornadas conservan su tarifa congelada.')) return;
+    store.state.flotas = store.state.flotas.filter((x) => x.id !== cur().id);
+    store.state.flotaActiva = store.state.flotas[0].id; store.save(); fill();
+  };
+  $('#geoR').onclick = async () => {
+    const t = $('#rt').value.trim(); if (!t) return util.toast('Escribe la dirección', 'bad');
+    util.toast('Ubicando…');
+    const g = await geo.geocode(t, null);
+    if (g && g.ok && g.lat != null) { $('#rlat').value = g.lat.toFixed(6); $('#rlng').value = g.lng.toFixed(6); util.toast('Ubicada (' + g.conf + ')', 'ok'); }
+    else util.toast('No se pudo ubicar. Pega “lat, lng” de Google Maps.', 'bad');
+  };
+  $('#pasteR').onclick = async () => {
+    let txt = '';
+    try { txt = await navigator.clipboard.readText(); } catch (e) { txt = prompt('Pega las coordenadas (lat, lng)'); }
+    const ll = geo.parseLatLng(txt);
+    if (!ll) return util.toast('Formato no válido. Ejemplo: 39.2016975, -0.3065477', 'bad');
+    $('#rlat').value = ll.lat; $('#rlng').value = ll.lng;
+  };
+  $('#saveF').onclick = () => {
+    const f = cur();
+    f.nombre = $('#nombre').value.trim() || 'Flota';
+    f.tarifa_principal = num($('#tp').value); f.tarifa_adicional = num($('#ta').value);
+    f.umbral_kg = num($('#um').value) || 5; f.supl_pesado = num($('#sp').value); f.supl_extra_kg = num($('#sk').value);
+    f.num_sacas = Math.max(1, Math.min(20, Math.round(num($('#ns').value) || 5)));
+    const old = f.retorno || {}, texto = $('#rt').value.trim();
+    const latIn = $('#rlat').value.trim(), lngIn = $('#rlng').value.trim();
+    const untouched = latIn === String(old.lat == null ? '' : old.lat) && lngIn === String(old.lng == null ? '' : old.lng);
+    const reset = old.texto !== texto && untouched; // dirección nueva sin coords nuevas -> se vuelve a ubicar
+    f.retorno = { texto, lat: reset || latIn === '' ? null : num(latIn), lng: reset || lngIn === '' ? null : num(lngIn) };
+    if ($('#applyJ').checked) {
+      const j = store.jornada(false);
+      if (j && j.flota_id === f.id) j.tarifa = JSON.parse(JSON.stringify(f));
+    }
+    store.save(); fill(); util.toast('Flota guardada', 'ok');
+  };
+  $('#saveO').onclick = () => { store.state.cfg.osrm = $('#osrm').value.trim() || 'https://router.project-osrm.org'; store.save(); util.toast('Guardado', 'ok'); };
+
+  async function connect(flush) {
+    TcGo.db.setCfg({ url: $('#sbUrl').value.trim(), anonKey: $('#sbKey').value.trim() });
+    TcGo.db.ready = false; TcGo.db.sb = null;
+    $('#dbMsg').textContent = 'Conectando…';
+    const ok = await TcGo.db.init();
+    if (!ok) { $('#dbMsg').textContent = '✖ ' + (TcGo.db.lastError || 'Sin credenciales'); pill(); return; }
+    if (flush) { TcGo.db.syncState(); await TcGo.db.flush(); }
+    $('#dbMsg').textContent = TcGo.db.lastError ? '⚠ ' + TcGo.db.lastError : '✔ Conectado' + (flush ? ' y sincronizado' : '');
+    fill();
+  }
+  $('#saveS').onclick = () => connect(true);
+  $('#testS').onclick = () => connect(false);
+  $('#clearGeo').onclick = () => { if (confirm('¿Vaciar la caché local de calles?')) { localStorage.removeItem('tcgo_geo_cache'); util.toast('Caché vaciada. Recarga la página.'); } };
+
+  fill();
+})();
+</script>
+</body>
+</html>

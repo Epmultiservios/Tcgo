@@ -1,0 +1,417 @@
+/* TcGo · ingesta-parser: ingesta universal
+ *   texto / OCR · JSON · CSV · Excel (SheetJS) · PDF (pdf.js) · capturas (OCR) · VÍDEO de pantalla con scroll rápido.
+ *
+ * Vídeo: cada 120 ms se vuelca el fotograma a <canvas>; se mide nitidez (varianza Laplaciana) y se descartan
+ * los fotogramas borrosos por arrastre del dedo y los repetidos; los buenos se preprocesan (contraste) y
+ * pasan por OCR (Tesseract.js). Todo se deduplica por waybill uniendo campos entre fotogramas.
+ * Librerías pesadas (Tesseract, SheetJS, pdf.js) se cargan bajo demanda desde CDN.
+ */
+(function (root) {
+  'use strict';
+  const TcGo = (root.TcGo = root.TcGo || {});
+  const CDN = {
+    tesseract: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
+    xlsx: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+    pdf: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
+    pdfWorker: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js',
+  };
+  const loaded = {};
+  function loadScript(url) {
+    if (loaded[url]) return loaded[url];
+    return (loaded[url] = new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = url; s.onload = res; s.onerror = () => rej(new Error('No se pudo cargar ' + url));
+      document.head.appendChild(s);
+    }));
+  }
+
+  /* =====================================================
+   *  TEXTO / OCR -> registros
+   * ===================================================== */
+  const STREET = /\b(c\/|c\.|cl\.?|calle|carrer|avda\.?|avenida|avinguda|av\.|plaza|pla[cç]a|pza\.?|pl\.|camino|cam[ií]|paseo|passeig|pg\.|ctra\.?|carretera|ronda|traves[ií]a|urb\.?|urbanizaci[oó]n)\b|\bs\/n\b/i;
+  const NAME_KEY = /^(nombre|name|destinatario|receiver|recipient|consignee|cliente)\s*[:：-]\s*/i;
+  const ADDR_KEY = /^(direcci[oó]n|address|addr|domicilio|calle)\s*[:：-]\s*/i;
+  const TEL_KEY = /^(tel[eé]fono|tel\.?|phone|mobile|m[oó]vil|contacto)\s*[:：-]\s*/i;
+  const WEIGHT_RE = /(?:claim\s*weight|peso(?:\s*kg)?|weight)\s*[:：-]?\s*(\d+(?:[.,]\d+)?)\s*(?:kg)?|(\d+(?:[.,]\d+)?)\s*kg\b/i;
+  const TEL_RE = /(?:\+?\s?34[\s.-]?)?\b([6789]\d{2}[\s.-]?\d{3}[\s.-]?\d{3})\b/;
+
+  function parseChunk(lines) {
+    let txt = lines.join('\n');
+    const m = txt.match(/\b(\d{14,22})\b/);
+    if (!m) return null;
+    const codigo = m[1];
+    txt = txt.replace(codigo, ' ');
+    let peso = null;
+    const w = txt.match(WEIGHT_RE);
+    if (w) { peso = parseFloat((w[1] || w[2]).replace(',', '.')); txt = txt.replace(w[0], ' '); }
+    let tel = '';
+    const t = txt.match(TEL_RE);
+    if (t) { tel = t[1].replace(/\D/g, ''); txt = txt.replace(t[0], ' '); }
+    let dest = '', addr = '';
+    const segs = txt.split(/[\n|;\t]+|\s{3,}|\s[·•]\s/).map((s) => s.trim()).filter(Boolean);
+    const rest = [];
+    segs.forEach((s) => {
+      if (NAME_KEY.test(s)) dest = s.replace(NAME_KEY, '').trim();
+      else if (ADDR_KEY.test(s) && !/^calle\b/i.test(s)) addr = s.replace(ADDR_KEY, '').trim();
+      else if (TEL_KEY.test(s)) { const d = s.replace(TEL_KEY, '').replace(/\D/g, ''); if (d.length >= 9) tel = d.slice(-9); }
+      else rest.push(s);
+    });
+    rest.forEach((s) => {
+      if (!addr && (STREET.test(s) || (/\d/.test(s) && /[A-Za-zÀ-ÿ]/.test(s) && s.length > 8))) {
+        const mm = s.match(STREET);
+        if (mm && mm.index > 2 && !dest) { dest = s.slice(0, mm.index).replace(/[,-]\s*$/, '').trim(); addr = s.slice(mm.index).trim(); }
+        else addr = s;
+      } else if (!dest && /^[A-Za-zÀ-ÿ'’.\- ]{3,}$/.test(s)) dest = s;
+      else if (addr) addr += ', ' + s;
+    });
+    return { codigo, addr: addr.replace(/\s+/g, ' ').replace(/^[,\s]+|[,\s]+$/g, ''), dest: dest.replace(/\s+/g, ' '), tel, peso_kg: peso };
+  }
+
+  function parseText(text) {
+    const lines = String(text || '').replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const chunks = [];
+    let cur = null;
+    lines.forEach((l) => {
+      const ms = l.match(/\b\d{14,22}\b/g);
+      if (ms && ms.length > 1) {
+        l.split(/(?=\b\d{14,22}\b)/).forEach((part) => { if (/\b\d{14,22}\b/.test(part)) chunks.push([part.trim()]); });
+        cur = null;
+      } else if (ms) { cur = [l]; chunks.push(cur); }
+      else if (cur) cur.push(l);
+    });
+    return merge(chunks.map(parseChunk).filter(Boolean));
+  }
+
+  /** Deduplica por waybill uniendo campos (el más largo gana; rellena huecos). */
+  function merge(list, into) {
+    const map = into || new Map();
+    list.forEach((r) => {
+      if (!r || !r.codigo) return;
+      const e = map.get(r.codigo);
+      if (!e) { map.set(r.codigo, Object.assign({ seen: 1 }, r)); return; }
+      e.seen = (e.seen || 1) + 1;
+      if ((r.addr || '').length > (e.addr || '').length) e.addr = r.addr;
+      if ((r.dest || '').length > (e.dest || '').length) e.dest = r.dest;
+      if (!e.tel && r.tel) e.tel = r.tel;
+      if (e.peso_kg == null && r.peso_kg != null) e.peso_kg = r.peso_kg;
+    });
+    return into ? into : Array.from(map.values());
+  }
+
+  /* =====================================================
+   *  JSON
+   * ===================================================== */
+  function fromJson(data) {
+    const arr = Array.isArray(data) ? data : data.paquetes || data.packages || data.items || data.data || data.parcels || [];
+    const g = (o, keys) => { for (const k of keys) if (o[k] != null && o[k] !== '') return o[k]; return ''; };
+    return merge(arr.map((o) => ({
+      codigo: String(g(o, ['codigo', 'code', 'waybill', 'waybillNo', 'barcode', 'tracking', 'trackingNumber', 'mailNo', 'id'])).replace(/\D/g, ''),
+      addr: String(g(o, ['addr', 'direccion', 'dirección', 'address', 'receiverAddress', 'street'])),
+      dest: String(g(o, ['dest', 'destinatario', 'name', 'nombre', 'receiver', 'receiverName', 'consignee'])),
+      tel: String(g(o, ['tel', 'telefono', 'phone', 'mobile', 'receiverPhone'])).replace(/\D/g, '').slice(-9),
+      peso_kg: (() => { const v = g(o, ['peso_kg', 'peso', 'weight', 'claimWeight', 'claim_weight']); return v === '' ? null : parseFloat(String(v).replace(',', '.')); })(),
+    })).filter((p) => p.codigo.length >= 8));
+  }
+
+  /* =====================================================
+   *  TABLAS (Excel / CSV) con mapeo automático de columnas
+   * ===================================================== */
+  const ALIAS = {
+    tracking: ['tracking', 'waybill', 'codigo', 'codigo de barras', 'barcode', 'lds', 'n envio', 'numero de envio', 'expedicion', 'mail no', 'tracking number', 'albaran'],
+    addr: ['direccion', 'address', 'domicilio', 'calle', 'direccion de entrega', 'receiver address', 'dir'],
+    cp: ['cp', 'codigo postal', 'postal', 'zip', 'zipcode', 'postcode', 'c p'],
+    muni: ['municipio', 'poblacion', 'ciudad', 'city', 'localidad', 'provincia'],
+    dest: ['destinatario', 'nombre', 'name', 'receiver', 'consignee', 'cliente', 'receiver name', 'nombre destinatario'],
+    tel: ['telefono', 'tel', 'phone', 'movil', 'mobile', 'contacto', 'receiver phone', 'telf'],
+    peso: ['peso', 'weight', 'kg', 'claim weight', 'peso kg', 'peso_kg'],
+  };
+  const nrm = (s) => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+  function mapColumns(header) {
+    const map = {};
+    header.forEach((h, i) => {
+      const n = nrm(h);
+      if (!n) return;
+      Object.keys(ALIAS).forEach((k) => { if (map[k] == null && ALIAS[k].some((a) => n === a || n.includes(a) && a.length > 3)) map[k] = i; });
+    });
+    return map;
+  }
+
+  function fromRows(rows) {
+    rows = rows.filter((r) => Array.isArray(r) && r.some((c) => String(c == null ? '' : c).trim() !== ''));
+    let hi = rows.findIndex((r) => Object.keys(mapColumns(r)).length >= 2);
+    let map;
+    if (hi >= 0) map = mapColumns(rows[hi]);
+    else { // sin cabecera: se detecta por contenido
+      hi = -1; map = {};
+      const sample = rows.slice(0, 20);
+      const cols = Math.max.apply(null, sample.map((r) => r.length).concat([0]));
+      for (let c = 0; c < cols; c++) {
+        const vals = sample.map((r) => String(r[c] == null ? '' : r[c]).trim()).filter(Boolean);
+        if (!vals.length) continue;
+        const frac = (re) => vals.filter((v) => re.test(v)).length / vals.length;
+        if (map.tracking == null && frac(/^\d{14,22}$/) > 0.6) map.tracking = c;
+        else if (map.tel == null && frac(/^(\+?34)?[6-9]\d{8}$/) > 0.6) map.tel = c;
+        else if (map.addr == null && frac(STREET) > 0.4) map.addr = c;
+      }
+    }
+    if (map.tracking == null) return [];
+    const out = [];
+    rows.slice(hi + 1).forEach((r) => {
+      const get = (k) => (map[k] == null ? '' : String(r[map[k]] == null ? '' : r[map[k]]).trim());
+      const codigo = get('tracking').replace(/\D/g, '');
+      if (codigo.length < 8) return;
+      let addr = get('addr');
+      const cp = get('cp').replace(/\D/g, '').slice(0, 5), muni = get('muni');
+      if (addr && cp && !addr.includes(cp)) addr += ', ' + cp + (muni ? ' ' + muni : '');
+      else if (addr && muni && !nrm(addr).includes(nrm(muni))) addr += ', ' + muni;
+      const pesoRaw = get('peso').replace(',', '.');
+      out.push({ codigo, addr, dest: get('dest'), tel: get('tel').replace(/\D/g, '').slice(-9), peso_kg: pesoRaw && isFinite(parseFloat(pesoRaw)) ? parseFloat(pesoRaw) : null });
+    });
+    return merge(out);
+  }
+
+  function parseCsvText(text) { // CSV simple con comillas (sin dependencias; ; , o tab)
+    const first = text.split('\n')[0] || '';
+    const sep = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+    const rows = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === sep) { row.push(cell); cell = ''; }
+      else if (ch === '\n') { row.push(cell.replace(/\r$/, '')); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+    row.push(cell); rows.push(row);
+    return rows;
+  }
+
+  async function fromSpreadsheet(file) {
+    if (!root.XLSX) await loadScript(CDN.xlsx);
+    const wb = root.XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    let all = [];
+    wb.SheetNames.forEach((n) => { all = all.concat(fromRows(root.XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' }))); });
+    return merge(all);
+  }
+
+  /* =====================================================
+   *  OCR (Tesseract.js) + preprocesado
+   * ===================================================== */
+  let worker = null;
+  async function getWorker() {
+    if (worker) return worker;
+    if (!root.Tesseract) await loadScript(CDN.tesseract);
+    worker = await root.Tesseract.createWorker(['spa', 'eng']);
+    return worker;
+  }
+  async function closeOcr() { if (worker) { try { await worker.terminate(); } catch (e) { /* noop */ } worker = null; } }
+
+  /** Escala de grises + estiramiento de contraste (percentiles 1–99 %). */
+  function preprocess(canvas) {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height), d = img.data;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0; d[i] = g; hist[g]++; }
+    const n = canvas.width * canvas.height;
+    let lo = 0, hi = 255, a = 0;
+    for (let v = 0; v < 256; v++) { a += hist[v]; if (a >= n * 0.01) { lo = v; break; } }
+    a = 0;
+    for (let v = 255; v >= 0; v--) { a += hist[v]; if (a >= n * 0.01) { hi = v; break; } }
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < d.length; i += 4) { const g = Math.max(0, Math.min(255, ((d[i] - lo) * 255) / span)); d[i] = d[i + 1] = d[i + 2] = g; }
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+  }
+
+  async function ocrCanvas(canvas) {
+    const w = await getWorker();
+    const r = await w.recognize(preprocess(canvas));
+    return r.data.text || '';
+  }
+
+  /* =====================================================
+   *  NITIDEZ (anti-blur) Y FIRMA DE FOTOGRAMA
+   * ===================================================== */
+  /** Varianza del Laplaciano sobre gris w×h. Alta = nítido; baja = borroso por arrastre. */
+  function laplacianVariance(gray, w, h) {
+    let sum = 0, sum2 = 0, n = 0;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        const l = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - w] - gray[i + w];
+        sum += l; sum2 += l * l; n++;
+      }
+    }
+    if (!n) return 0;
+    const mean = sum / n;
+    return sum2 / n - mean * mean;
+  }
+  function grayOf(ctx, w, h) {
+    const d = ctx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) g[p] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+    return g;
+  }
+  function signature(gray, w, h, S) { // S×S medias
+    S = S || 24;
+    const sig = new Float32Array(S * S), cnt = new Uint32Array(S * S);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const k = ((y * S / h) | 0) * S + ((x * S / w) | 0); sig[k] += gray[y * w + x]; cnt[k]++; }
+    for (let k = 0; k < sig.length; k++) sig[k] /= cnt[k] || 1;
+    return sig;
+  }
+  function sigDiff(a, b) { if (!a || !b) return 1e9; let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; }
+  const median = (arr) => { if (!arr.length) return 0; const s = arr.slice().sort((x, y) => x - y); return s[s.length >> 1]; };
+
+  /**
+   * Decide si un fotograma merece OCR. Umbral adaptativo: 55 % de la mediana de nitidez vista hasta ahora
+   * (mínimo absoluto 15) y que difiera del último fotograma procesado.
+   */
+  function shouldProcess(state, sharp, sig) {
+    state.sharps.push(sharp);
+    const thr = Math.max(15, state.sharps.length >= 8 ? 0.55 * median(state.sharps) : 15);
+    if (sharp < thr) return { ok: false, why: 'borroso' };
+    if (state.lastSig && sigDiff(state.lastSig, sig) < 2.5) return { ok: false, why: 'repetido' };
+    state.lastSig = sig;
+    return { ok: true };
+  }
+
+  /* =====================================================
+   *  VÍDEO DE PANTALLA (scroll rápido)
+   * ===================================================== */
+  const once = (el, ev, ms) => new Promise((res, rej) => {
+    const t = setTimeout(() => { el.removeEventListener(ev, h); rej(new Error('timeout ' + ev)); }, ms || 8000);
+    const h = () => { clearTimeout(t); res(); };
+    el.addEventListener(ev, h, { once: true });
+  });
+
+  /** Salta a t y espera 'seeked' (el listener va ANTES de asignar currentTime). */
+  function seekTo(v, t, ms) {
+    return new Promise((res, rej) => {
+      if (Math.abs(v.currentTime - t) < 0.001 && v.readyState >= 2) return res();
+      const to = setTimeout(() => { v.removeEventListener('seeked', h); rej(new Error('seek timeout')); }, ms || 6000);
+      const h = () => { clearTimeout(to); res(); };
+      v.addEventListener('seeked', h, { once: true });
+      v.currentTime = t;
+    });
+  }
+
+  async function fromVideo(file, o) {
+    o = o || {};
+    const step = (o.intervalMs || 120) / 1000;
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
+    const found = new Map();
+    const stats = { frames: 0, blurry: 0, repeated: 0, ocr: 0 };
+    try {
+      await once(v, 'loadedmetadata', 15000);
+      if (!isFinite(v.duration) || !v.videoWidth) throw new Error('Vídeo no legible');
+      const W = Math.min(v.videoWidth, 1920), H = Math.round((v.videoHeight * W) / v.videoWidth);
+      const full = document.createElement('canvas'); full.width = W; full.height = H;
+      const fctx = full.getContext('2d', { willReadFrequently: true });
+      const sw = 480, sh = Math.max(1, Math.round((H * sw) / W));
+      const small = document.createElement('canvas'); small.width = sw; small.height = sh;
+      const sctx = small.getContext('2d', { willReadFrequently: true });
+      const state = { sharps: [], lastSig: null };
+      const total = Math.floor(v.duration / step) + 1;
+      for (let i = 0; i < total; i++) {
+        if (o.signal && o.signal.aborted) break;
+        const t = Math.min(v.duration, i * step);
+        try { await seekTo(v, t, 6000); } catch (e) { if (o.onProgress) o.onProgress(i + 1, total, Object.assign({ found: found.size }, stats)); continue; }
+        stats.frames++;
+        sctx.drawImage(v, 0, 0, sw, sh);
+        const gray = grayOf(sctx, sw, sh);
+        const sharp = laplacianVariance(gray, sw, sh);
+        const dec = shouldProcess(state, sharp, signature(gray, sw, sh));
+        if (!dec.ok) { if (dec.why === 'borroso') stats.blurry++; else stats.repeated++; }
+        else {
+          fctx.drawImage(v, 0, 0, W, H);          // alta resolución solo para los fotogramas buenos
+          const text = await ocrCanvas(full);
+          stats.ocr++;
+          merge(parseText(text), found);
+        }
+        if (o.onProgress) o.onProgress(i + 1, total, Object.assign({ found: found.size }, stats));
+        if (i % 20 === 0) await new Promise((r) => setTimeout(r, 0));
+      }
+    } finally { URL.revokeObjectURL(url); }
+    return { list: Array.from(found.values()), stats };
+  }
+
+  /* =====================================================
+   *  CAPTURAS (imágenes) y PDF
+   * ===================================================== */
+  async function fromImage(file) {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 2200 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return parseText(await ocrCanvas(c));
+  }
+
+  async function fromPdf(file, onProgress) {
+    if (!root.pdfjsLib) await loadScript(CDN.pdf);
+    root.pdfjsLib.GlobalWorkerOptions.workerSrc = CDN.pdfWorker;
+    const pdf = await root.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const found = new Map();
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const tc = await page.getTextContent();
+      // agrupa por línea (coordenada y)
+      const rows = new Map();
+      tc.items.forEach((it) => { const y = Math.round(it.transform[5] / 3); (rows.get(y) || rows.set(y, []).get(y)).push(it); });
+      const text = Array.from(rows.keys()).sort((a, b) => b - a).map((y) => rows.get(y).sort((a, b) => a.transform[4] - b.transform[4]).map((i) => i.str).join('  ')).join('\n');
+      let list = parseText(text);
+      if (!list.length && text.replace(/\s/g, '').length < 20) { // PDF escaneado -> OCR de la página
+        const vp = page.getViewport({ scale: 2 });
+        const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+        await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+        list = parseText(await ocrCanvas(c));
+      }
+      merge(list, found);
+      if (onProgress) onProgress(p, pdf.numPages);
+    }
+    return Array.from(found.values());
+  }
+
+  /* =====================================================
+   *  DESPACHO POR TIPO
+   * ===================================================== */
+  /**
+   * @param files FileList|File[]  @param o {onStatus(msg), onProgress(pct), signal}
+   * @returns {list, stats}
+   */
+  async function fromFiles(files, o) {
+    o = o || {};
+    const found = new Map();
+    const arr = Array.from(files);
+    const report = { files: arr.length, errors: [], video: null };
+    for (let fi = 0; fi < arr.length; fi++) {
+      const f = arr[fi], name = f.name.toLowerCase(), tag = '(' + (fi + 1) + '/' + arr.length + ') ' + f.name;
+      try {
+        let list = [];
+        if (/\.(mp4|mov|webm|m4v)$/.test(name) || /^video\//.test(f.type)) {
+          const r = await fromVideo(f, {
+            signal: o.signal,
+            onProgress: (d, t, s) => { o.onStatus && o.onStatus(tag + ' · fotograma ' + d + '/' + t + ' · OCR ' + s.ocr + ' · borrosos ' + s.blurry + ' · ' + s.found + ' paquetes'); o.onProgress && o.onProgress((fi + d / t) / arr.length); },
+          });
+          list = r.list; report.video = r.stats;
+        } else if (/\.(xlsx|xls|xlsm|ods)$/.test(name)) { o.onStatus && o.onStatus(tag + ' · leyendo hoja…'); list = await fromSpreadsheet(f); }
+        else if (/\.csv$|\.tsv$/.test(name)) { list = fromRows(parseCsvText(await f.text())); }
+        else if (/\.pdf$/.test(name) || f.type === 'application/pdf') { list = await fromPdf(f, (p, n) => o.onStatus && o.onStatus(tag + ' · página ' + p + '/' + n)); }
+        else if (/\.json$/.test(name)) { list = fromJson(JSON.parse(await f.text())); }
+        else if (/^image\//.test(f.type) || /\.(png|jpe?g|webp|heic)$/.test(name)) { o.onStatus && o.onStatus(tag + ' · OCR…'); list = await fromImage(f); }
+        else if (/\.(txt|md|log)$/.test(name) || /^text\//.test(f.type)) { list = parseText(await f.text()); }
+        else report.errors.push(f.name + ': formato no soportado');
+        merge(list, found);
+      } catch (e) { report.errors.push(f.name + ': ' + (e.message || e)); }
+      if (o.onProgress) o.onProgress((fi + 1) / arr.length);
+    }
+    if (arr.some((f) => /^(image|video)\//.test(f.type))) await closeOcr();
+    return { list: Array.from(found.values()), report };
+  }
+
+  TcGo.ingesta = {
+    parseText, fromJson, fromRows, fromFiles, fromVideo, fromImage, fromPdf, fromSpreadsheet, parseCsvText, mapColumns, merge,
+    laplacianVariance, signature, sigDiff, shouldProcess, preprocess,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
