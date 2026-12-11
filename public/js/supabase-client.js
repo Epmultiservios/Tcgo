@@ -30,7 +30,7 @@
     lastError: null,
     lastOk: null,
 
-    cfg() { return readJson(LS_CFG, { url: DEFAULT_URL, anonKey: DEFAULT_KEY }); },
+    cfg() { const c = readJson(LS_CFG, {}); return { url: (c.url || '').trim() || DEFAULT_URL, anonKey: (c.anonKey || '').trim() || DEFAULT_KEY }; },
     setCfg(c) { localStorage.setItem(LS_CFG, JSON.stringify(c)); },
     configured() { const c = this.cfg(); return !!(c.url && c.anonKey); },
 
