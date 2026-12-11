@@ -241,6 +241,13 @@ function handle(code){
 }
 function esc(s){return (s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function showAmb(m){$("result").innerHTML='<div class="card">Varios paquetes acaban igual. Escanea el código completo:<br>'+m.map(p=>'<span class="chip">'+esc(p.code)+'</span>').join("")+'</div>'}
+function waNum(p){let d=(p.tel||"").replace(/\D/g,"");if(d.length===9)d="34"+d;return d}
+function setTel(code,clear){const p=S.pk.find(x=>x.code===code);if(!p)return;if(clear){p.tel=""}else{const v=($("nt").value||"").trim();if(v.replace(/\D/g,"").length<9)return;p.tel=v}save();show(p,false,"info")}
+function contactCard(p){
+  if(!p.tel)return '<div class="card"><div class="mu">Teléfono del cliente (cópialo de la app de Cainiao):</div><input type="text" id="nt" inputmode="tel" placeholder="600 123 456"><button class="b big" style="margin-top:8px" onclick="setTel(\''+p.code+'\')">Guardar teléfono</button></div>';
+  const n=waNum(p),m=encodeURIComponent("Hola, soy el repartidor de Cainiao. Tengo un paquete para usted (…"+p.code.slice(-4)+") y estoy cerca. ¿Se encuentra en la dirección? Gracias."),fb=encodeURIComponent("https://wa.me/"+n+"?text="+m);
+  return '<div class="card"><div class="mu">Cliente: '+esc(p.tel)+'</div><a class="b" href="tel:+'+n+'">📞 Llamar</a><a class="b" href="intent://send?phone='+n+'&text='+m+'#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url='+fb+';end">💬 WhatsApp Business</a><a class="b" target="_blank" href="https://wa.me/'+n+'?text='+m+'">WhatsApp normal</a><button class="b g" onclick="setTel(\''+p.code+'\',1)">✎ Cambiar teléfono</button></div>';
+}
 function show(p,nuevo,mode){
   const k=p.key,sd=(k==="sin-direccion"),n=sd?"?":stopNo(k),sa=sd?"?":(S.sacaOf[k]||"–"),cnt=S.pk.filter(x=>x.key===k).length;
   let h=mode==="dup"?'<div class="res bad"><div class="n" style="font-size:30px">⚠ YA ESCANEADO</div><div class="l">Este paquete ya estaba registrado. No se ha vuelto a contar.</div></div>':mode==="info"?'<div class="mu" style="padding:0 6px 6px">🔎 Consulta: no se registra · '+(p.scanned?"✓ ya escaneado":"pendiente de escanear")+'</div>':'';
@@ -248,6 +255,7 @@ function show(p,nuevo,mode){
    '<div style="margin-top:8px;font-weight:600">'+(sd?"Falta la dirección":esc(p.name||"Paquete"))+'</div><div class="l">'+esc(p.addr||"Lee la calle en la etiqueta")+'</div><div class="l">…'+esc(p.code.slice(-4))+(sd?"":' · paquetes en esta parada: '+cnt)+'</div></div>';
   if(sd&&mode!=="dup")h+='<div class="card"><div class="mu">Escribe la dirección de la etiqueta (calle, número):</div><input type="text" id="na" placeholder="Calle Mayor, 12"><button class="b big" style="margin-top:8px" onclick="setAddr(\''+p.code+'\')">Guardar dirección</button></div>';
   h+=stBtns(p);
+  h+=contactCard(p);
   if(!sd)h+='<a class="b" style="margin-bottom:10px" target="_blank" href="'+mapUrl(k)+'">📍 Ver ubicación en el mapa</a>';
   if(!sd&&!S.sacaOf[k])h+='<div class="mu" style="padding:0 6px 8px">Aún no hay saca sugerida: ve a Paquetes → «Organizar ruta».</div>';
   $("result").innerHTML=h;
