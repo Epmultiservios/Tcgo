@@ -23,4 +23,15 @@ eq(vs>vb*3,true,'Laplaciana: nítido ≫ borroso');
 const st={sharps:[],lastSig:null}; const sig=P.signature(sharp,w,h), sig2=P.signature(blur,w,h);
 for(let i=0;i<10;i++){st.sharps.push(1000);}
 eq(P.shouldProcess(st,5,sig).ok,false,'descarta borroso'); eq(P.shouldProcess(st,1000,sig).ok,true,'acepta nítido'); eq(P.shouldProcess(st,1000,sig).why,'repetido','descarta repetido');
+
+// --- Tarjetas Cainiao (el código va al final de cada tarjeta) ---
+(function () {
+  const T = global.TcGo.ingesta;
+  const r = T.parseText(`Ruta\nPara hacer 147\n46410, Sueca\nCalle Vall De Carrasquer 16 /p\nuerya 4 ©\n1o Intento Entrega a domicilio\n& Marinova Hristina\n0 +34669479707\nEl 464100000119854995 ©\n199] Mark Fail Entrega\n46410, SUECA\nCARRER VICENTA CARRASQUER\n35 optica mila\nEntregado en lote\nMaria Sanfelix Rubio\n617615131\n464190000119985613\nMark Fail Entrega\nHogar Lista Mapa`);
+  const ok = r.length === 2 && r[0].dest === 'Marinova Hristina' && r[0].tel === '669479707' && /Carrasquer 16/.test(r[0].addr)
+    && r[1].codigo === '464100000119985613' && r[1].cp === '46410' && r[1].dest === 'Maria Sanfelix Rubio';
+  console.log(ok ? 'ok   tarjetas Cainiao (código al final, CP corrige dígito)' : 'FAIL tarjetas ' + JSON.stringify(r));
+  if (!ok) fail++;
+})();
+
 console.log(fail?fail+' FALLOS':'TODO OK'); process.exit(fail?1:0);

@@ -33,7 +33,7 @@
   const ADDR_KEY = /^(direcci[oó]n|address|addr|domicilio|calle)\s*[:：-]\s*/i;
   const TEL_KEY = /^(tel[eé]fono|tel\.?|phone|mobile|m[oó]vil|contacto)\s*[:：-]\s*/i;
   const WEIGHT_RE = /(?:claim\s*weight|peso(?:\s*kg)?|weight)\s*[:：-]?\s*(\d+(?:[.,]\d+)?)\s*(?:kg)?|(\d+(?:[.,]\d+)?)\s*kg\b/i;
-  const TEL_RE = /(?:\+?\s?34[\s.-]?)?\b([6789]\d{2}[\s.-]?\d{3}[\s.-]?\d{3})\b/;
+  const TEL_RE = /(?:\+?\s?34[\s.-]?|(?<!\d))([6789]\d{2}[\s.-]?\d{3}[\s.-]?\d{3})(?!\d)/;
 
   function parseChunk(lines) {
     let txt = lines.join('\n');
@@ -67,8 +67,58 @@
     return { codigo, addr: addr.replace(/\s+/g, ' ').replace(/^[,\s]+|[,\s]+$/g, ''), dest: dest.replace(/\s+/g, ' '), tel, peso_kg: peso };
   }
 
+  /* ---- Tarjetas de la app de conductor (capturas / vídeo): el código va AL FINAL de cada tarjeta ----
+   *   CP, Municipio / dirección (puede partirse en 2 líneas) / etiquetas / destinatario / teléfono / waybill / botones */
+  const UI_NOISE = /mark\s*fail|intento|domicil|b[uú]squeda|asignado|para\s*hacer|completado|filtrad|parcela|prioridad|hogar\s*lista|entreg\w*\s+en\s+lote|entre\w*\s*$|direcci[oó]n\s+(?:cambiada|anormal)|total de paquetes|^\W*ruta\W*$|^\d{1,2}:\d{2}\b|monday\(|^[^A-Za-zÀ-ÿ0-9]*$/i;
+  const CARD_CP = /^\W{0,3}(\d{5})\s*[,.]\s*([A-Za-zÀ-ÿ'’ .-]{2,})\s*$/;
+  const NAME_RE = /^[A-Za-zÀ-ÿ'’.\- ]{3,}$/;
+  const cleanLine = (l) => l.replace(/^[&@©|\[\]\-—=*•]+\s*/, '').replace(/^\d{1,3}\]\s*/, '').replace(/\s+[OoQ©@=—–|]$/, '').trim();
+
+  function parseCard(lines, cp, muni) {
+    const codeIdx = lines.length - 1;
+    const codigo = (lines[codeIdx].match(/\b(\d{14,22})\b/) || [])[1];
+    if (!codigo) return null;
+    const body = lines.slice(0, codeIdx).map(cleanLine).filter((l) => l && !UI_NOISE.test(l) && l.replace(/[^A-Za-zÀ-ÿ0-9]/g, '').length >= 4);
+    let ti = -1, tel = '';
+    body.forEach((l, i) => { const m = l.match(TEL_RE); if (m && l.replace(/\D/g, '').length <= 13 && !STREET.test(l)) { ti = i; tel = m[1].replace(/\D/g, ''); } });
+    let ni = -1;
+    if (ti > 0 && !STREET.test(body[ti - 1])) ni = ti - 1;
+    else if (ti < 0) { for (let i = body.length - 1; i > 0; i--) if (NAME_RE.test(body[i]) && !STREET.test(body[i])) { ni = i; break; } }
+    const dest = ni >= 0 ? body[ni].replace(/\s+/g, ' ') : '';
+    const addr = body.filter((l, i) => i !== ni && i !== ti).join(' ').replace(/\s+/g, ' ').replace(/\s+[OoQEJ=]{1,2}(?:\s+[OoQEJ=a]{1,2})*$/, '').replace(/\b(Espa[ñn]a|Spain|Valencia)\s+\d$/, '$1').trim();
+    return { codigo, addr, dest, tel, peso_kg: null, cp: cp || '', muni: muni || '' };
+  }
+
+  function parseCards(lines) {
+    const out = []; let buf = [], cp = '', muni = '';
+    lines.forEach((l) => {
+      const mc = cleanLine(l).match(CARD_CP) || l.match(CARD_CP);
+      if (mc) { buf = []; cp = mc[1]; muni = mc[2].trim(); return; }
+      const code = l.match(/\b\d{14,22}\b/);
+      if (code && !TEL_RE.test(l.replace(code[0], ''))) {
+        const r = parseCard(buf.concat([l]), cp, muni);
+        if (r) out.push(r);
+        buf = []; cp = ''; muni = '';
+      } else buf.push(l);
+    });
+    return out;   // lo que quede sin código pertenece a una tarjeta cortada: se leerá en otro fotograma
+  }
+
+  function fixCode(r) {
+    // El CP sale de los 5 primeros dígitos del waybill: se corrige un dígito mal leído y se marca lo dudoso.
+    if (r.cp && r.codigo.length === 18 && r.codigo.slice(0, 5) !== r.cp) {
+      let d = 0; for (let i = 0; i < 5; i++) if (r.codigo[i] !== r.cp[i]) d++;
+      if (d <= 2) r.codigo = r.cp + r.codigo.slice(5);
+    }
+    if (r.codigo.length !== 18) r.dudoso = true;
+    return r;
+  }
+
   function parseText(text) {
     const lines = String(text || '').replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.some((l) => /mark\s*fail/i.test(l)) && lines.some((l) => CARD_CP.test(l))) {
+      return merge(parseCards(lines).map(fixCode));
+    }
     const chunks = [];
     let cur = null;
     lines.forEach((l) => {
@@ -82,17 +132,27 @@
     return merge(chunks.map(parseChunk).filter(Boolean));
   }
 
-  /** Deduplica por waybill uniendo campos (el más largo gana; rellena huecos). */
+  /** Deduplica por waybill. Cada campo toma el valor MÁS REPETIDO entre fotogramas (el OCR ruidoso queda en minoría). */
+  const cleanDest = (d) => String(d || '').replace(/^(?:[&@'"“]|\d|[aA])\s+/, '').replace(/\s+[0O]$/, '').replace(/\s+/g, ' ').trim();
+  function vote(e, k, v) {
+    if (!v) return;
+    const m = e._v[k] || (e._v[k] = {});
+    m[v] = (m[v] || 0) + 1;
+    let best = e[k] || '', bn = m[best] || 0;
+    Object.keys(m).forEach((x) => { if (m[x] > bn || (m[x] === bn && x.length > best.length)) { best = x; bn = m[x]; } });
+    e[k] = best;
+  }
   function merge(list, into) {
     const map = into || new Map();
     list.forEach((r) => {
       if (!r || !r.codigo) return;
-      const e = map.get(r.codigo);
-      if (!e) { map.set(r.codigo, Object.assign({ seen: 1 }, r)); return; }
-      e.seen = (e.seen || 1) + 1;
-      if ((r.addr || '').length > (e.addr || '').length) e.addr = r.addr;
-      if ((r.dest || '').length > (e.dest || '').length) e.dest = r.dest;
-      if (!e.tel && r.tel) e.tel = r.tel;
+      let e = map.get(r.codigo);
+      if (!e) { e = Object.assign({ seen: 0 }, r, { addr: '', dest: '', tel: '' }); Object.defineProperty(e, '_v', { value: {}, enumerable: false }); map.set(r.codigo, e); }
+      e.seen++;
+      vote(e, 'addr', (r.addr || '').trim());
+      vote(e, 'dest', cleanDest(r.dest));
+      vote(e, 'tel', r.tel);
+      if (!e.cp && r.cp) { e.cp = r.cp; e.muni = r.muni; }
       if (e.peso_kg == null && r.peso_kg != null) e.peso_kg = r.peso_kg;
     });
     return into ? into : Array.from(map.values());
