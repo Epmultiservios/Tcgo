@@ -2,4 +2,4 @@
 -- Empresas + miembros (admin / repartidor). RLS por empresa: todos los miembros leen y operan
 -- jornadas/paradas/entregas/paquetes; solo el admin gestiona flotas (tarifas) y cortes (liquidación).
 -- empresa_id se rellena sola al insertar (trigger tcgo_set_empresa). RPC: tcgo_crear_empresa(nombre),
--- tcgo_anadir_miembro(empresa, correo, rol). Migración completa: 'tcgo_test_multiempresa' en Supabase.
+-- tcgo_anadir_miembro(empresa, correo, rol), tcgo_equipo(empresa). Migración completa: 'tcgo_test_multiempresa' en Supabase.

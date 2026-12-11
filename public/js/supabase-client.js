@@ -124,6 +124,19 @@
       TcGo.store.save();
       return true;
     },
+    async equipo() {
+      if (!this.empresa) return [];
+      const sb = await this.client();
+      const { data, error } = await sb.rpc('tcgo_equipo', { p_empresa: this.empresa.id });
+      if (error) { this.lastError = error.message; return []; }
+      return data || [];
+    },
+    async quitarMiembro(userId) {
+      const sb = await this.client();
+      const { error } = await sb.from('tcgo_miembros').delete().eq('empresa_id', this.empresa.id).eq('user_id', userId);
+      if (error) { this.lastError = error.message; return false; }
+      return true;
+    },
     async logout() { try { if (this.sb) await this.sb.auth.signOut(); } catch (e) { /* noop */ } this.ready = false; this.needLogin = true; },
     async userEmail() { try { const sb = await this.client(); const { data } = await sb.auth.getUser(); return (data && data.user && data.user.email) || ''; } catch (e) { return ''; } },
 
