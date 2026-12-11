@@ -106,6 +106,12 @@ function parts(addr){
 function keyOf(addr){if(!addr)return "sin-direccion";const q=parts(addr);return q.street+"|"+q.num}
 function ensureOrder(){S.pk.forEach(p=>{if(!S.order.includes(p.key))S.order.push(p.key)})}
 function act(){return S.order.filter(k=>S.pk.some(p=>p.key===k))}
+const LBL={ent:"✅ Entregado",inc:"⚠ Incidencia",dir:"📍 Dirección equivocada"};
+function dn(k){const ps=S.pk.filter(p=>p.key===k);return ps.length>0&&ps.every(p=>p.st)}
+function actv(){return act().filter(k=>!dn(k))}
+function setSt(i,st){const k=S.order[i];S.pk.forEach(p=>{if(p.key===k&&(st===""||!p.st))p.st=st});save();render()}
+function setP(code,st){const p=S.pk.find(x=>x.code===code);if(!p)return;p.st=st;save();render();show(p,false,"info")}
+function stBtns(p){return p.st?'<div class="card"><span class="chip ok">'+LBL[p.st]+'</span> <button class="b g" onclick="setP(\''+p.code+'\',\'\')">↩ Deshacer</button></div>':'<div class="card"><button class="b" onclick="setP(\''+p.code+'\',\'ent\')">✅ Entregado</button> <button class="b g" onclick="setP(\''+p.code+'\',\'inc\')">⚠ Incidencia</button> <button class="b g" onclick="setP(\''+p.code+'\',\'dir\')">📍 Dir. equivocada</button></div>'}
 function stopNo(k){ensureOrder();return S.order.indexOf(k)+1}
 function nearSaca(k){
   if(S.sacaOf[k])return;
@@ -188,22 +194,23 @@ function getStart(pts){
 async function gpsRoute(){
   const g=$("gp"),btn=$("gps");btn.disabled=true;
   try{
-    const ks=act().filter(k=>k!=="sin-direccion"&&!S.geo[k]);
+    const ks=actv().filter(k=>k!=="sin-direccion"&&!S.geo[k]);
     for(let i=0;i<ks.length;i++){g.textContent="Ubicando calles… "+(i+1)+" de "+ks.length+" · "+(S.pk.find(x=>x.key===ks[i]).addr||"");await geoStop(ks[i]);save()}
-    const ok=act().filter(k=>k!=="sin-direccion"&&S.geo[k]&&!S.geo[k].fail);
-    const bad=act().filter(k=>k!=="sin-direccion"&&(!S.geo[k]||S.geo[k].fail));
+    const ok=actv().filter(k=>k!=="sin-direccion"&&S.geo[k]&&!S.geo[k].fail);
+    const bad=actv().filter(k=>k!=="sin-direccion"&&(!S.geo[k]||S.geo[k].fail));
     if(!ok.length){g.textContent="No se pudo ubicar ninguna calle. Revisa la conexión y repite.";btn.disabled=false;return}
     g.textContent="Calculando la mejor ruta…";
     const start=await getStart(ok.map(k=>S.geo[k]));
     const path=optRoute(ok,start);
-    const old={};S.pk.filter(p=>p.scanned).forEach(p=>{old[p.code]={s:S.sacaOf[p.key]||"?",n:p.key==="sin-direccion"?"?":stopNo(p.key)}});
+    const old={};S.pk.filter(p=>p.scanned&&!p.st).forEach(p=>{old[p.code]={s:S.sacaOf[p.key]||"?",n:p.key==="sin-direccion"?"?":stopNo(p.key)}});
     const rest=S.order.filter(k=>!path.includes(k)&&S.pk.some(p=>p.key===k));
     S.order=path.concat(rest);
-    const tot=S.pk.filter(p=>path.includes(p.key)).length,per=tot/5;let cum=0;S.sacaOf={};
+    const tot=S.pk.filter(p=>path.includes(p.key)).length,per=tot/5;let cum=0;const prevS=S.sacaOf;S.sacaOf={};
     path.forEach(k=>{S.sacaOf[k]=Math.min(5,Math.floor(cum/per+0.0001)+1);cum+=S.pk.filter(p=>p.key===k).length});
+    rest.forEach(k=>{if(prevS[k])S.sacaOf[k]=prevS[k]});
     bad.forEach(k=>{nearSaca(k)});
     S.relabel=[];
-    S.pk.filter(p=>p.scanned).forEach(p=>{
+    S.pk.filter(p=>p.scanned&&!p.st).forEach(p=>{
       const o=old[p.code],ns=p.key==="sin-direccion"?"?":S.sacaOf[p.key],np=p.key==="sin-direccion"?"?":stopNo(p.key);
       if(o&&(o.s!==ns||o.n!==np))S.relabel.push({c:p.code,a:p.addr,os:o.s,on:o.n,ns,nn:np});
     });
@@ -240,6 +247,7 @@ function show(p,nuevo,mode){
   h+='<div class="res'+(sd?" warn":"")+'"><div class="row"><div><div class="l">SACA</div><div class="n">'+sa+'</div></div><div><div class="l">PARADA</div><div class="n">'+n+'</div></div></div>'+
    '<div style="margin-top:8px;font-weight:600">'+(sd?"Falta la dirección":esc(p.name||"Paquete"))+'</div><div class="l">'+esc(p.addr||"Lee la calle en la etiqueta")+'</div><div class="l">…'+esc(p.code.slice(-4))+(sd?"":' · paquetes en esta parada: '+cnt)+'</div></div>';
   if(sd&&mode!=="dup")h+='<div class="card"><div class="mu">Escribe la dirección de la etiqueta (calle, número):</div><input type="text" id="na" placeholder="Calle Mayor, 12"><button class="b big" style="margin-top:8px" onclick="setAddr(\''+p.code+'\')">Guardar dirección</button></div>';
+  h+=stBtns(p);
   if(!sd)h+='<a class="b" style="margin-bottom:10px" target="_blank" href="'+mapUrl(k)+'">📍 Ver ubicación en el mapa</a>';
   if(!sd&&!S.sacaOf[k])h+='<div class="mu" style="padding:0 6px 8px">Aún no hay saca sugerida: ve a Paquetes → «Organizar ruta».</div>';
   $("result").innerHTML=h;
@@ -285,7 +293,7 @@ $("q").addEventListener("input",e=>{
   if(!q){o.innerHTML="";return}
   const r=S.pk.filter(p=>(d.length>=3&&p.code.includes(d))||norm(p.addr).includes(q)).slice(0,12);
   o.innerHTML=r.length?r.map(p=>{const sd=p.key==="sin-direccion";
-    return '<div class="card" style="margin:8px 0 0;padding:8px" onclick="info(\''+p.code+'\')"><b>…'+esc(p.code.slice(-6))+'</b> · '+esc(p.addr||"Sin dirección")+'<br><span class="chip s">Saca '+(sd?"?":(S.sacaOf[p.key]||"–"))+'</span><span class="chip s">Parada '+(sd?"?":stopNo(p.key))+'</span><span class="chip'+(p.scanned?' ok':'')+'">'+(p.scanned?'✓ escaneado':'pendiente')+'</span></div>'}).join(""):'<div class="mu" style="margin-top:8px">Sin resultados.</div>';
+    return '<div class="card" style="margin:8px 0 0;padding:8px" onclick="info(\''+p.code+'\')"><b>…'+esc(p.code.slice(-6))+'</b> · '+esc(p.addr||"Sin dirección")+'<br><span class="chip s">Saca '+(sd?"?":(S.sacaOf[p.key]||"–"))+'</span><span class="chip s">Parada '+(sd?"?":stopNo(p.key))+'</span><span class="chip'+(p.scanned?' ok':'')+'">'+(p.scanned?'✓ escaneado':'pendiente')+'</span>'+(p.st?'<span class="chip ok">'+LBL[p.st]+'</span>':'')+'</div>'}).join(""):'<div class="mu" style="margin-top:8px">Sin resultados.</div>';
 });
 let live=null,busy=false;
 async function stopLive(){
@@ -353,27 +361,28 @@ $("org").onclick=()=>{
 function render(){
   ensureOrder();
   const tot=S.pk.length,sc=S.pk.filter(p=>p.scanned).length,A=act();
-  $("prog").textContent=sc+" escaneados de "+tot+" paquetes · "+A.length+" paradas";
+  $("prog").textContent=sc+" escaneados de "+tot+" paquetes · "+S.pk.filter(p=>p.st==="ent").length+" entregados · "+actv().length+" paradas pendientes";
   let bar="";for(let s=1;s<=5;s++){const ps=S.pk.filter(p=>S.sacaOf[p.key]===s);bar+='<div><b>'+s+'</b>'+ps.filter(p=>p.scanned).length+'/'+ps.length+'</div>'}
   $("sacasBar").innerHTML=bar;
   $("stops").innerHTML=S.order.map((k,i)=>{
     const ps=S.pk.filter(p=>p.key===k);if(!ps.length)return "";const p0=ps[0];
-    return '<div class="card stop"><div class="num">'+(i+1)+'</div><div style="flex:1;min-width:0"><b>'+esc(p0.name||"Parada")+'</b><div class="mu">'+esc(p0.addr||"Sin dirección")+'</div>'+
+    return '<div class="card stop" style="'+(dn(k)?"opacity:.55":"")+'"><div class="num">'+(i+1)+'</div><div style="flex:1;min-width:0"><b>'+esc(p0.name||"Parada")+'</b><div class="mu">'+esc(p0.addr||"Sin dirección")+'</div>'+
       (p0.win?'<div class="mu">🕒 '+esc(p0.win)+'</div>':'')+
       '<span class="chip s" onclick="cyc(\''+esc(k)+'\')">Saca '+(S.sacaOf[k]||"–")+' ✎</span><span class="chip">'+ps.length+' paq.</span>'+(k!=="sin-direccion"?'<a class="chip" target="_blank" href="'+mapUrl(k)+'">'+(S.geo[k]&&!S.geo[k].fail?(S.geo[k].ap?'📍 aprox.':'📍'):'📍?')+'</a>':'')+
       ps.map(p=>'<span class="chip'+(p.scanned?' ok':'')+'" onclick="delp(\''+p.code+'\')">'+(p.scanned?'✓ ':'')+'…'+esc(p.code.slice(-4))+'</span>').join("")+
+      (dn(k)?'<div style="margin-top:6px"><span class="chip ok">'+LBL[ps[0].st]+'</span> <button class="b g" onclick="setSt('+i+',\'\')">↩ Deshacer</button></div>':'<div style="margin-top:6px"><button class="b g" onclick="setSt('+i+',\'ent\')">✅ Entregado</button> <button class="b g" onclick="setSt('+i+',\'inc\')">⚠ Incidencia</button> <button class="b g" onclick="setSt('+i+',\'dir\')">📍 Dir. mal</button></div>')+
       '</div><div class="ctl"><button onclick="mv(\''+esc(k)+'\',-1)">↑</button><button onclick="mv(\''+esc(k)+'\',1)">↓</button></div></div>';
   }).join("");
   let r='';
-  const withAddr=A.filter(k=>k!=="sin-direccion");
+  const withAddr=actv().filter(k=>k!=="sin-direccion");
   for(let i=0;i<withAddr.length;i+=9){
     const ch=withAddr.slice(i,i+9).map(k=>S.geo[k]&&!S.geo[k].fail?S.geo[k].lat+","+S.geo[k].lon:S.pk.find(p=>p.key===k).addr+", Sueca");
     const dest=encodeURIComponent(ch[ch.length-1]);const wp=ch.slice(0,-1).map(encodeURIComponent).join("%7C");
     r+='<a class="b" target="_blank" href="https://www.google.com/maps/dir/?api=1&travelmode=driving&destination='+dest+(wp?'&waypoints='+wp:'')+'">🧭 Abrir en Maps: '+(i+1)+'–'+(i+ch.length)+'</a>';
   }
   for(let s=1;s<=5;s++){
-    const ks=A.filter(k=>S.sacaOf[k]===s);if(!ks.length)continue;
-    r+='<div class="card"><b>Saca '+s+'</b> <span class="mu">('+S.pk.filter(p=>S.sacaOf[p.key]===s).length+' paquetes)</span>'+
+    const ks=actv().filter(k=>S.sacaOf[k]===s);if(!ks.length)continue;
+    r+='<div class="card"><b>Saca '+s+'</b> <span class="mu">('+S.pk.filter(p=>S.sacaOf[p.key]===s&&!p.st).length+' pendientes)</span>'+
       ks.map(k=>'<div style="margin-top:6px"><span class="chip s">'+stopNo(k)+'</span> '+esc(S.pk.find(p=>p.key===k).addr||"Sin dirección")+' <span class="mu">×'+S.pk.filter(p=>p.key===k).length+'</span></div>').join("")+'</div>';
   }
   if(S.relabel.length)r+='<div class="card"><b>🔁 Reetiquetar ('+S.relabel.length+')</b><div class="mu">Estos paquetes ya escaneados tienen número nuevo. Corrige la etiqueta y pulsa Hecho.</div>'+S.relabel.map(x=>'<div style="margin-top:8px">…'+esc(x.c.slice(-4))+' · '+esc(x.a||"")+'<br><span class="chip">Saca '+x.os+' → <b>'+x.ns+'</b></span><span class="chip">Parada '+x.on+' → <b>'+x.nn+'</b></span> <button class="b g" onclick="relDone(\''+x.c+'\')">Hecho</button></div>').join("")+'</div>';
@@ -384,7 +393,7 @@ function mv(k,d){const i=S.order.indexOf(k),j=i+d;if(j<0||j>=S.order.length)retu
 function cyc(k){S.sacaOf[k]=((S.sacaOf[k]||0)%5)+1;save();render()}
 function delp(code){if(confirm("¿Quitar este paquete del listado?")){S.pk=S.pk.filter(p=>p.code!==code);save();render()}}
 function copyAll(){
-  const A=act();let t="";for(let s=1;s<=5;s++){const ks=A.filter(k=>S.sacaOf[k]===s);if(!ks.length)continue;t+="SACA "+s+"\n"+ks.map(k=>stopNo(k)+". "+(S.pk.find(p=>p.key===k).addr||"?")+" x"+S.pk.filter(p=>p.key===k).length).join("\n")+"\n\n"}
+  const A=actv();let t="";for(let s=1;s<=5;s++){const ks=A.filter(k=>S.sacaOf[k]===s);if(!ks.length)continue;t+="SACA "+s+"\n"+ks.map(k=>stopNo(k)+". "+(S.pk.find(p=>p.key===k).addr||"?")+" x"+S.pk.filter(p=>p.key===k).length).join("\n")+"\n\n"}
   try{navigator.clipboard.writeText(t)}catch(e){}
 }
 function reset(){if(confirm("¿Borrar todos los paquetes?")){S={pk:[],order:[],sacaOf:{},geo:{},relabel:[]};save();render();$("result").innerHTML=""}}
