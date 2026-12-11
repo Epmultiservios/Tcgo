@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TcGo · Ruta y sacas</title>
+<style>
+:root{--bg:#f3f5f9;--card:#fff;--tx:#14213d;--mu:#667085;--pr:#2563eb;--ok:#16a34a;--wa:#f59e0b;--bd:#e4e7ec}
+@media(prefers-color-scheme:dark){:root{--bg:#10131a;--card:#1a1f2b;--tx:#eef1f6;--mu:#9aa4b5;--bd:#2a3140}}
+*{box-sizing:border-box}body{margin:0;font:16px system-ui,sans-serif;background:var(--bg);color:var(--tx);padding-bottom:70px}
+header{padding:14px 16px 6px;font-weight:700;font-size:20px}
+.sub{padding:0 16px 8px;color:var(--mu);font-size:14px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--bd);z-index:5}
+nav button{flex:1;padding:14px 4px;border:0;background:none;color:var(--mu);font-size:15px;font-weight:600}
+nav button.on{color:var(--pr);border-top:3px solid var(--pr)}
+section{display:none;padding:8px 12px}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px;margin-bottom:10px}
+button.b,label.b{display:inline-block;border:0;border-radius:12px;background:var(--pr);color:#fff;font-weight:600;padding:12px 16px;font-size:16px;text-align:center}
+button.g,label.g{background:var(--card);color:var(--tx);border:1px solid var(--bd)}
+button.big,label.big{width:100%;padding:18px;font-size:18px;margin-bottom:8px}
+input[type=text],textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:16px}
+textarea{min-height:140px}
+.sacas{display:flex;gap:6px;margin:8px 0}
+.sacas div{flex:1;text-align:center;padding:8px 2px;border-radius:10px;background:var(--card);border:1px solid var(--bd);font-size:13px;color:var(--mu)}
+.sacas b{display:block;font-size:20px;color:var(--tx)}
+.res{border-radius:16px;padding:16px;text-align:center;color:#fff;background:var(--ok);margin-bottom:10px}
+.res.warn{background:var(--wa)}
+.res .n{font-size:64px;font-weight:800;line-height:1}
+.res .l{font-size:14px;opacity:.9}
+.row{display:flex;gap:10px;justify-content:center;align-items:flex-end}
+.stop{display:flex;gap:10px;align-items:flex-start}
+.num{min-width:42px;height:42px;border-radius:50%;background:var(--pr);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:18px}
+.chip{display:inline-block;padding:3px 9px;border-radius:99px;background:var(--bg);border:1px solid var(--bd);font-size:13px;margin:2px 3px 0 0}
+.chip.ok{background:#dcfce7;color:#166534;border-color:#86efac}
+.chip.s{background:#dbeafe;color:#1e40af;border-color:#93c5fd;font-weight:700}
+.mu{color:var(--mu);font-size:14px}
+.ctl{display:flex;flex-direction:column;gap:4px}.ctl button{padding:4px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx)}
+a.b{text-decoration:none;display:block;margin-bottom:6px;color:#fff;background:var(--pr);border-radius:12px;padding:18px;text-align:center;font-weight:600}
+</style>
+</head>
+<body>
+<header>TcGo · Ruta y 5 sacas</header>
+<div class="sub" id="prog"></div>
+
+<section id="s-scan" class="on">
+  <div class="card">
+    <button class="b big" id="liveBtn">▶ Cámara en vivo</button>
+    <div id="live" style="display:none;width:100%;margin-bottom:8px"></div>
+    <label class="b g big">📷 Foto de un código<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
+    <div class="mu">O escribe el código (o solo los últimos 4 dígitos). Un lector Bluetooth escribe aquí solo.</div>
+    <input type="text" id="manual" inputmode="text" placeholder="Código o últimos 4 dígitos + Enter" style="margin-top:6px">
+  </div>
+  <div id="result"></div>
+  <div class="sacas" id="sacasBar"></div>
+</section>
+
+<section id="s-list">
+  <div class="card"><label class="b g big">📂 Cargar archivo de ruta (.json)<input id="jf" type="file" accept=".json,application/json" hidden></label></div>
+  <div class="card">
+    <div class="mu">O pega aquí el texto copiado de la app de Cainiao (dirección y código de cada paquete).</div>
+    <textarea id="paste" placeholder="Calle JAUME I, 30, Sueca...&#10;464100000220574027"></textarea>
+    <button class="b big" id="imp" style="margin-top:8px">Importar paquetes</button>
+    <button class="b g big" id="org">🔢 Organizar ruta y sugerir sacas</button>
+  </div>
+  <div id="stops"></div>
+</section>
+
+<section id="s-route">
+  <div id="routeBox"></div>
+</section>
+
+<nav>
+  <button data-t="s-scan" class="on">Escanear</button>
+  <button data-t="s-list">Paquetes</button>
+  <button data-t="s-route">Ruta</button>
+</nav>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script>
+let S={pk:[],order:[],sacaOf:{}};
+try{const x=localStorage.getItem("tcgo_v1");if(x)S=JSON.parse(x)}catch(e){}
+function save(){try{localStorage.setItem("tcgo_v1",JSON.stringify(S))}catch(e){}}
+const $=id=>document.getElementById(id);
+function norm(s){return (s||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"")}
+function parts(addr){
+  const p=(addr||"").split(",").map(x=>x.trim());
+  let street=norm(p[0]||"").replace(/^(calle|carrer|c\/|avenida|avda\.?|av\.?|plaza|placa|camino)\s+(de la |de |del |dels |de les |d')?/,"").trim();
+  const m=(p[1]||"").match(/\d+/);return {street,num:m?+m[0]:0};
+}
+function keyOf(addr){if(!addr)return "sin-direccion";const q=parts(addr);return q.street+"|"+q.num}
+function ensureOrder(){S.pk.forEach(p=>{if(!S.order.includes(p.key))S.order.push(p.key)});S.order=S.order.filter(k=>S.pk.some(p=>p.key===k))}
+function stopNo(k){ensureOrder();return S.order.indexOf(k)+1}
+function find(code){
+  code=code.trim();if(!code)return null;
+  let r=S.pk.find(p=>p.code===code);if(r)return [r];
+  const d=code.replace(/\D/g,"");
+  r=S.pk.filter(p=>d.length>=4&&(p.code.endsWith(d)||d.endsWith(p.code)||d.includes(p.code)));
+  if(r.length)return r;
+  if(d.length>=14){r=S.pk.filter(p=>p.code.length===d.length&&[...p.code].filter((ch,i)=>ch!==d[i]).length<=2);if(r.length===1)return r}
+  return null;
+}
+function handle(code){
+  code=code.trim();if(!code)return;
+  let m=find(code),p,nuevo=false;
+  if(m&&m.length>1){showAmb(m);return}
+  if(m)p=m[0];
+  else{
+    if(/^\d{1,5}$/.test(code)){$("result").innerHTML='<div class="res warn"><div class="l">Sin coincidencia para «'+esc(code)+'»</div></div>';return}
+    p={code,name:"",addr:"",key:"sin-direccion",scanned:false};S.pk.push(p);nuevo=true;
+  }
+  p.scanned=true;ensureOrder();save();show(p,nuevo);render();
+}
+function esc(s){return (s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+function showAmb(m){$("result").innerHTML='<div class="card">Varios paquetes acaban igual. Escanea el código completo:<br>'+m.map(p=>'<span class="chip">'+esc(p.code)+'</span>').join("")+'</div>'}
+function show(p,nuevo){
+  const k=p.key,n=stopNo(k),sa=S.sacaOf[k]||"–",cnt=S.pk.filter(x=>x.key===k).length;
+  let h='<div class="res'+(nuevo?" warn":"")+'"><div class="row"><div><div class="l">SACA</div><div class="n">'+sa+'</div></div><div><div class="l">PARADA</div><div class="n">'+n+'</div></div></div>'+
+   '<div style="margin-top:8px;font-weight:600">'+esc(p.name||"Paquete")+'</div><div class="l">'+esc(p.addr||"Sin dirección")+'</div><div class="l">Paquetes en esta parada: '+cnt+' · …'+esc(p.code.slice(-4))+'</div></div>';
+  if(nuevo)h+='<div class="card"><div class="mu">No estaba en el listado. Añade la dirección (calle, número):</div><input type="text" id="na" placeholder="Calle Mayor, 12"><button class="b big" style="margin-top:8px" onclick="setAddr(\''+p.code+'\')">Guardar dirección</button></div>';
+  if(!S.sacaOf[k]&&!nuevo)h+='<div class="mu" style="padding:0 6px 8px">Aún no hay saca sugerida: ve a Paquetes → «Organizar ruta».</div>';
+  $("result").innerHTML=h;
+}
+function setAddr(code){
+  const a=$("na").value.trim();if(!a)return;
+  const p=S.pk.find(x=>x.code===code);p.addr=a;p.key=keyOf(a);ensureOrder();save();show(p,false);render();
+}
+async function decodeFile(f){
+  let out=[];
+  try{
+    if("BarcodeDetector" in window){
+      const bd=new BarcodeDetector();const bmp=await createImageBitmap(f);
+      out=(await bd.detect(bmp)).map(x=>x.rawValue);
+    }
+  }catch(e){}
+  if(!out.length&&window.Html5Qrcode){
+    try{
+      const h=new Html5Qrcode("hid",{verbose:false});
+      const r=await h.scanFile(f,false);out=[r];
+    }catch(e){}
+  }
+  return [...new Set(out)];
+}
+$("cam").addEventListener("change",async e=>{
+  const f=e.target.files[0];if(!f)return;
+  $("result").innerHTML='<div class="card">Leyendo código…</div>';
+  const r=await decodeFile(f);e.target.value="";
+  if(!r.length){$("result").innerHTML='<div class="res warn"><div class="l">No se leyó ningún código. Acércate, enfoca y repite, o escríbelo abajo.</div></div>';return}
+  r.forEach(handle);
+});
+const hid=document.createElement("div");hid.id="hid";hid.style.display="none";document.body.appendChild(hid);
+$("manual").addEventListener("keydown",e=>{if(e.key==="Enter"){handle(e.target.value);e.target.value=""}});
+let live=null,last="",lt=0;
+$("liveBtn").onclick=async()=>{
+  if(live){try{await live.stop()}catch(e){}live=null;$("live").style.display="none";$("liveBtn").textContent="▶ Cámara en vivo";return}
+  $("live").style.display="block";$("liveBtn").textContent="■ Parar cámara";
+  live=new Html5Qrcode("live");
+  try{await live.start({facingMode:"environment"},{fps:10,qrbox:{width:280,height:170}},t=>{const n=Date.now();if(t===last&&n-lt<3000)return;last=t;lt=n;if(navigator.vibrate)navigator.vibrate(80);handle(t)},()=>{})}
+  catch(e){live=null;$("live").style.display="none";$("liveBtn").textContent="▶ Cámara en vivo";$("result").innerHTML='<div class="res warn"><div class="l">No se pudo abrir la cámara. Da permiso al navegador o usa «Foto de un código».</div></div>'}
+};
+$("jf").addEventListener("change",async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{const arr=JSON.parse(await f.text());
+    S={pk:arr.map(o=>({code:o.c,name:"",addr:o.a,key:keyOf(o.a),win:"",scanned:false})),order:[],sacaOf:{}};
+    ensureOrder();save();render();
+    $("stops").insertAdjacentHTML("afterbegin",'<div class="card">Cargados '+arr.length+' paquetes. Pulsa «Organizar ruta».</div>')}
+  catch(err){$("stops").insertAdjacentHTML("afterbegin",'<div class="card">Archivo no válido.</div>')}
+  e.target.value="";
+});
+$("imp").onclick=()=>{
+  const lines=$("paste").value.split(/\n/).map(x=>x.trim()).filter(Boolean);
+  let name="",addr="",win="",add=0;
+  for(const l of lines){
+    const c=l.match(/(?<!\d)(\d{14,22})(?!\d)/);
+    if(/\d{5}/.test(l)&&!c&&/,/.test(l)&&!/^\d/.test(l)){addr=l.replace(/\s*Direcci[oó]n cambiada.*$/i,"");continue}
+    if(c){
+      const code=c[1];
+      if(!S.pk.some(p=>p.code===code)){S.pk.push({code,name,addr,key:keyOf(addr),win,scanned:false});add++}
+      else{const p=S.pk.find(p=>p.code===code);if(addr&&!p.addr){p.addr=addr;p.key=keyOf(addr)}}
+      continue;
+    }
+    if(/^(lun|mon|mar|tue|mi|wed|jue|thu|vie|fri|s[aá]b|sat|dom|sun)/i.test(l)){win=l;continue}
+    if(/^(prioridad|\d.\s*intento|entrega a pudo|mark fail|entrega$|asignado|para hacer)/i.test(l))continue;
+    if(l===l.toUpperCase()&&l.length>3||/\(.+\)$/.test(l))name=l;
+  }
+  ensureOrder();save();render();
+  $("paste").value="";
+  $("stops").insertAdjacentHTML("afterbegin",'<div class="card">Importados: '+add+' paquetes nuevos.</div>');
+};
+$("org").onclick=()=>{
+  ensureOrder();
+  const keys=[...new Set(S.pk.map(p=>p.key))];
+  const info=k=>{const p=S.pk.find(x=>x.key===k);return k==="sin-direccion"?{street:"~~~",num:0}:parts(p.addr)};
+  keys.sort((a,b)=>{const x=info(a),y=info(b);return x.street.localeCompare(y.street)||x.num-y.num});
+  S.order=keys;
+  const total=S.pk.length,per=total/5;let cum=0;
+  S.sacaOf={};
+  keys.forEach(k=>{S.sacaOf[k]=Math.min(5,Math.floor(cum/per+0.0001)+1);cum+=S.pk.filter(p=>p.key===k).length});
+  save();render();
+};
+function render(){
+  ensureOrder();
+  const tot=S.pk.length,sc=S.pk.filter(p=>p.scanned).length;
+  $("prog").textContent=sc+" escaneados de "+tot+" paquetes · "+S.order.length+" paradas";
+  let bar="";for(let s=1;s<=5;s++){const ps=S.pk.filter(p=>S.sacaOf[p.key]===s);bar+='<div><b>'+s+'</b>'+ps.filter(p=>p.scanned).length+'/'+ps.length+'</div>'}
+  $("sacasBar").innerHTML=bar;
+  $("stops").innerHTML=S.order.map((k,i)=>{
+    const ps=S.pk.filter(p=>p.key===k),p0=ps[0];
+    return '<div class="card stop"><div class="num">'+(i+1)+'</div><div style="flex:1;min-width:0"><b>'+esc(p0.name||"Parada")+'</b><div class="mu">'+esc(p0.addr||"Sin dirección")+'</div>'+
+      (p0.win?'<div class="mu">🕒 '+esc(p0.win)+'</div>':'')+
+      '<span class="chip s" onclick="cyc(\''+esc(k)+'\')">Saca '+(S.sacaOf[k]||"–")+' ✎</span><span class="chip">'+ps.length+' paq.</span>'+
+      ps.map(p=>'<span class="chip'+(p.scanned?' ok':'')+'" onclick="delp(\''+p.code+'\')">'+(p.scanned?'✓ ':'')+'…'+esc(p.code.slice(-4))+'</span>').join("")+
+      '</div><div class="ctl"><button onclick="mv(\''+esc(k)+'\',-1)">↑</button><button onclick="mv(\''+esc(k)+'\',1)">↓</button></div></div>';
+  }).join("");
+  let r='';
+  const withAddr=S.order.filter(k=>k!=="sin-direccion");
+  for(let i=0;i<withAddr.length;i+=9){
+    const ch=withAddr.slice(i,i+9).map(k=>S.pk.find(p=>p.key===k).addr);
+    const dest=encodeURIComponent(ch[ch.length-1]);const wp=ch.slice(0,-1).map(encodeURIComponent).join("%7C");
+    r+='<a class="b" target="_blank" href="https://www.google.com/maps/dir/?api=1&travelmode=driving&destination='+dest+(wp?'&waypoints='+wp:'')+'">🧭 Abrir en Maps: paradas '+(i+1)+'–'+(i+ch.length)+'</a>';
+  }
+  for(let s=1;s<=5;s++){
+    const ks=S.order.filter(k=>S.sacaOf[k]===s);if(!ks.length)continue;
+    r+='<div class="card"><b>Saca '+s+'</b> <span class="mu">('+S.pk.filter(p=>S.sacaOf[p.key]===s).length+' paquetes)</span>'+
+      ks.map(k=>'<div style="margin-top:6px"><span class="chip s">'+stopNo(k)+'</span> '+esc(S.pk.find(p=>p.key===k).addr||"Sin dirección")+' <span class="mu">×'+S.pk.filter(p=>p.key===k).length+'</span></div>').join("")+'</div>';
+  }
+  r+='<button class="b g big" onclick="copyAll()">Copiar resumen</button><button class="b g big" onclick="reset()">Borrar todo y empezar de cero</button>';
+  $("routeBox").innerHTML=r;
+}
+function mv(k,d){const i=S.order.indexOf(k),j=i+d;if(j<0||j>=S.order.length)return;[S.order[i],S.order[j]]=[S.order[j],S.order[i]];save();render()}
+function cyc(k){S.sacaOf[k]=((S.sacaOf[k]||0)%5)+1;save();render()}
+function delp(code){if(confirm("¿Quitar este paquete del listado?")){S.pk=S.pk.filter(p=>p.code!==code);save();render()}}
+function copyAll(){
+  let t="";for(let s=1;s<=5;s++){const ks=S.order.filter(k=>S.sacaOf[k]===s);if(!ks.length)continue;t+="SACA "+s+"\n"+ks.map(k=>stopNo(k)+". "+(S.pk.find(p=>p.key===k).addr||"?")+" x"+S.pk.filter(p=>p.key===k).length).join("\n")+"\n\n"}
+  try{navigator.clipboard.writeText(t)}catch(e){}
+}
+function reset(){if(confirm("¿Borrar todos los paquetes?")){S={pk:[],order:[],sacaOf:{}};save();render();$("result").innerHTML=""}}
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll("nav button,section").forEach(x=>x.classList.remove("on"));
+  b.classList.add("on");$(b.dataset.t).classList.add("on");
+});
+render();
+</script>
+</body>
+</html>
