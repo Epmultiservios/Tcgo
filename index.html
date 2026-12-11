@@ -171,6 +171,90 @@ async function geoStop(k){
   for(const q of v.approx){if(await go(q,1))return}
   if(errs<tries)S.geo[k]={fail:1};
 }
+const SYN={jaime:"jaume",san:"sant",vicente:"vicent",francisco:"francesc",juan:"joan",jose:"josep",pedro:"pere",miguel:"miquel",antonio:"antoni",luis:"lluis",mosen:"mossen",espana:"espanya",agente:"agent",maestro:"mestre",mayor:"major",iglesia:"esglesia",constitucion:"constitucio",ayuntamiento:"ajuntament",hospital:"hospital",valencia:"valencia",cullera:"cullera",santisimo:"santissim",cristo:"crist",virgen:"verge",purisima:"purissima",asuncion:"assumpcio",ramon:"ramon",pais:"pais",colegio:"collegi",estacion:"estacio",estacio:"estacio",plaza:"placa",ferrocarril:"ferrocarril",pintor:"pintor",escultor:"escultor"};
+const PRE=new Set(["calle","carrer","c","avenida","avinguda","avda","av","plaza","placa","pl","camino","cami","ronda","paseo","passeig","pso","pasaje","passatge","carretera","ctra","cr","travesia","travessia","urbanizacion","urb"]);
+const PART=new Set(["de","del","dels","la","el","les","els","l","d","y","i","a","lo","las","los"]);
+function nkTok(s){return norm(s).replace(/[·'’.\/,-]/g," ").replace(/[^a-z0-9 ]/g," ").split(/\s+/).filter(t=>t)}
+function nk(s){return nkTok(s).filter(t=>!PRE.has(t)&&!PART.has(t)).map(t=>SYN[t]||t)}
+function tpOf(s){const t=nkTok(s).find(t=>PRE.has(t));if(!t)return "";return ({calle:"c",carrer:"c",c:"c",avenida:"v",avinguda:"v",avda:"v",av:"v",plaza:"p",placa:"p",pl:"p",camino:"m",cami:"m",ronda:"r",paseo:"s",passeig:"s",pso:"s"})[t]||t}
+let OSM=null,IX=null;
+async function loadOSM(g){
+  if(OSM)return OSM;
+  try{const c=localStorage.getItem("tcgo_osm");if(c){OSM=JSON.parse(c);return OSM}}catch(e){}
+  const bb="39.12,-0.36,39.27,-0.22";
+  const q='[out:json][timeout:60];(way["highway"]["name"]('+bb+');nwr["addr:housenumber"]["addr:street"]('+bb+'););out center tags;';
+  let j=null,err="";
+  for(const url of ["https://overpass-api.de/api/interpreter","https://overpass.kumi.systems/api/interpreter"]){
+    try{
+      g.textContent="Descargando el mapa de calles de Sueca (solo la primera vez)…";
+      const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),90000);
+      const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"data="+encodeURIComponent(q),signal:ac.signal});clearTimeout(tm);
+      if(!r.ok)throw new Error("HTTP "+r.status);
+      j=await r.json();break;
+    }catch(e){err=e.message}
+  }
+  if(!j)throw new Error(err||"sin mapa");
+  const st={},ad={};
+  for(const e of j.elements){
+    const t=e.tags||{},la=e.lat!=null?e.lat:(e.center&&e.center.lat),lo=e.lon!=null?e.lon:(e.center&&e.center.lon);
+    if(la==null||lo==null)continue;
+    if(t["addr:housenumber"]&&t["addr:street"]){(ad[t["addr:street"]]=ad[t["addr:street"]]||[]).push([parseInt(t["addr:housenumber"])||0,+(+la).toFixed(5),+(+lo).toFixed(5)])}
+    else if(t.name){(st[t.name]=st[t.name]||[]).push([+(+la).toFixed(5),+(+lo).toFixed(5)])}
+  }
+  OSM={st,ad};
+  try{localStorage.setItem("tcgo_osm",JSON.stringify(OSM))}catch(e){}
+  return OSM;
+}
+function teq(a,b){return a===b||(a.length>=5&&b.length>=5&&(a.startsWith(b)||b.startsWith(a))&&Math.abs(a.length-b.length)<=2)}
+function osmIndex(){
+  if(IX)return;
+  const names=new Set([...Object.keys(OSM.st),...Object.keys(OSM.ad)]);
+  IX=[...names].map(n=>({n,t:nk(n),tp:tpOf(n)})).filter(c=>c.t.length);
+}
+function rawStreet(addr){
+  const p=(addr||"").split(",").map(x=>x.trim());
+  return (p.length>1&&/\d/.test(p[1]))?p[0]:(addr||"").replace(/\b46410\b.*$/i,"").replace(/[\s,]+(?:n[º°o.]*\s*)?\d+.*$/,"").trim();
+}
+function resolve(addr){
+  const st=rawStreet(addr),q=parts(addr),qt=nk(st),qp=tpOf(st);if(!qt.length)return null;
+  let best=null,bs=0,subs=[];
+  for(const c of IX){
+    const inter=c.t.filter(t=>qt.some(u=>teq(t,u))).length;let sc=inter/Math.max(c.t.length,qt.length);
+    if(sc>=0.6){sc+=(qp&&c.tp===qp)?0.2:0;if(sc>bs){bs=sc;best=c}}
+    else if(qt.every(t=>c.t.some(u=>teq(t,u))))subs.push(c);
+  }
+  if(best)return {name:best.n,num:q.num,weak:0};
+  if(subs.length===1)return {name:subs[0].n,num:q.num,weak:1};
+  return null;
+}
+function osmLoc(r){
+  const L=OSM.ad[r.name]||[];
+  if(r.num&&L.length){let b=null,bd=1e9;for(const a of L){const d=Math.abs(a[0]-r.num);if(d<bd){bd=d;b=a}}if(b)return{lat:b[1],lon:b[2],ap:bd>12?1:0}}
+  const P=OSM.st[r.name]||L.map(a=>[a[1],a[2]]);
+  if(!P.length)return null;
+  const c={lat:P.reduce((s,p)=>s+p[0],0)/P.length,lon:P.reduce((s,p)=>s+p[1],0)/P.length};
+  let b=P[0],bd=1e9;for(const p of P){const d=hav(c,{lat:p[0],lon:p[1]});if(d<bd){bd=d;b=p}}
+  return {lat:b[0],lon:b[1],ap:1};
+}
+async function osmFix(g){
+  let fixed=0;
+  const osm=await loadOSM(g);if(!osm)return 0;
+  osmIndex();
+  const snap=actv().filter(k=>k!=="sin-direccion");
+  for(const k of snap){
+    const p0=S.pk.find(x=>x.key===k);if(!p0||!p0.addr||dn(k))continue;
+    const r=resolve(p0.addr);if(!r)continue;
+    const lc=osmLoc(r);
+    const newAddr=r.name+", "+(r.num||"s/n")+", 46410 Sueca";
+    const nkey=keyOf(newAddr);
+    S.pk.forEach(x=>{if(x.key===k){x.addr0=x.addr0||x.addr;x.addr=newAddr;x.key=nkey}});
+    if(nkey!==k)delete S.geo[k];
+    if(lc)S.geo[nkey]={lat:lc.lat,lon:lc.lon,ap:(lc.ap||r.weak)?1:0,osm:1};
+    fixed++;
+  }
+  ensureOrder();save();
+  return fixed;
+}
 async function getEnd(){
   if(S.end)return S.end;
   for(const q of ["Calle Pico Calderón 1, 46017 Valencia","Carrer Pico Calderón 1, La Torre, València","Pico Calderón, 46017 Valencia"]){
@@ -229,6 +313,9 @@ function getStart(pts){
 async function gpsRoute(){
   const g=$("gp"),btn=$("gps");btn.disabled=true;
   try{
+    const old={};S.pk.filter(p=>p.scanned&&!p.st).forEach(p=>{old[p.code]={s:S.sacaOf[p.key]||"?",n:p.key==="sin-direccion"?"?":stopNo(p.key)}});
+    let fx=0,osmErr="";
+    try{fx=await osmFix(g)}catch(e){osmErr=e.message}
     const ks=actv().filter(k=>k!=="sin-direccion"&&!S.geo[k]);
     for(let i=0;i<ks.length;i++){g.textContent="Ubicando calles… "+(i+1)+" de "+ks.length+" · "+(S.pk.find(x=>x.key===ks[i]).addr||"");await geoStop(ks[i]);save()}
     const ok=actv().filter(k=>k!=="sin-direccion"&&S.geo[k]&&!S.geo[k].fail);
@@ -243,7 +330,6 @@ async function gpsRoute(){
     if(!end){for(let i=0;i<=m+1;i++){D[i][m+1]=0;D[m+1][i]=0}}
     const path=solve(D,m).map(i=>ok[i]);
     const apx=ok.filter(k=>S.geo[k].ap).length;
-    const old={};S.pk.filter(p=>p.scanned&&!p.st).forEach(p=>{old[p.code]={s:S.sacaOf[p.key]||"?",n:p.key==="sin-direccion"?"?":stopNo(p.key)}});
     const rest=S.order.filter(k=>!path.includes(k)&&S.pk.some(p=>p.key===k));
     S.order=path.concat(rest);
     const tot=S.pk.filter(p=>path.includes(p.key)).length,per=tot/5;let cum=0;const prevS=S.sacaOf;S.sacaOf={};
@@ -256,7 +342,7 @@ async function gpsRoute(){
       if(o&&(o.s!==ns||o.n!==np))S.relabel.push({c:p.code,a:p.addr,os:o.s,on:o.n,ns,nn:np});
     });
     save();render();
-    g.textContent="Ruta lista"+(D.real?" por carretera":" (en línea recta: sin conexión al mapa de carreteras)")+(end?", termina en Pico Calderón 1":", sin destino final")+(apx?". "+apx+" calles aproximadas: revisa las marcadas ✎":"")+(start.fb?" (NO pude leer tu ubicación: permite la ubicación en el navegador y repite)":" (saca 1 y parada 1 = lo más cercano a ti ahora)")+". "+(bad.length?bad.length+" calles sin ubicar. ":"")+(S.relabel.length?S.relabel.length+" paquetes ya escaneados cambian de número: mira Ruta → Reetiquetar.":"");
+    g.textContent="Ruta lista"+(fx?" · "+fx+" direcciones corregidas con el mapa (calle/carrer/avinguda y nombre)":"")+(osmErr?" · sin mapa de calles ("+osmErr+")":"")+(D.real?" por carretera":" (en línea recta: sin conexión al mapa de carreteras)")+(end?", termina en Pico Calderón 1":", sin destino final")+(apx?". "+apx+" calles aproximadas: revisa las marcadas ✎":"")+(start.fb?" (NO pude leer tu ubicación: permite la ubicación en el navegador y repite)":" (saca 1 y parada 1 = lo más cercano a ti ahora)")+". "+(bad.length?bad.length+" calles sin ubicar. ":"")+(S.relabel.length?S.relabel.length+" paquetes ya escaneados cambian de número: mira Ruta → Reetiquetar.":"");
   }catch(e){g.textContent="Error al ubicar ("+e.message+"). Espera un minuto y vuelve a pulsar: continúa donde se quedó."}
   btn.disabled=false;
 }
