@@ -146,8 +146,8 @@ function loc(k){const g=S.geo[k];if(g&&!g.fail)return g.lat+","+g.lon;const p=S.
 function mapUrl(k){return "https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(loc(k))}
 const BOX="-0.40,39.10,-0.18,39.27";
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function nom(q){
-  const u="https://nominatim.openstreetmap.org/search?format=json&limit=1&bounded=1&countrycodes=es&viewbox="+BOX+"&q="+encodeURIComponent(q);
+async function nom(q,free){
+  const u="https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=es"+(free?"":"&bounded=1&viewbox="+BOX)+"&q="+encodeURIComponent(q);
   const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),8000);
   let r;try{r=await fetch(u,{headers:{"Accept-Language":"es"},signal:ac.signal})}finally{clearTimeout(tm)}
   if(!r.ok)throw new Error("HTTP "+r.status);
@@ -171,19 +171,54 @@ async function geoStop(k){
   for(const q of v.approx){if(await go(q,1))return}
   if(errs<tries)S.geo[k]={fail:1};
 }
-function hav(a,b){const t=Math.PI/180,dl=(b.lat-a.lat)*t,dn=(b.lon-a.lon)*t,x=Math.sin(dl/2)**2+Math.cos(a.lat*t)*Math.cos(b.lat*t)*Math.sin(dn/2)**2;return 12742*Math.asin(Math.sqrt(x))}
-function optRoute(keys,start){
-  let left=keys.slice(),cur=start,path=[];
-  while(left.length){let bi=0,bd=1e9;left.forEach((k,i)=>{const d=hav(cur,S.geo[k]);if(d<bd){bd=d;bi=i}});const k=left.splice(bi,1)[0];path.push(k);cur=S.geo[k]}
-  let imp=true,it=0;
-  while(imp&&it++<60){imp=false;
-    for(let i=0;i<path.length-1;i++)for(let j=i+1;j<path.length;j++){
-      const a=i>0?S.geo[path[i-1]]:start,b=S.geo[path[i]],c=S.geo[path[j]],d=j<path.length-1?S.geo[path[j+1]]:null;
-      const before=hav(a,b)+(d?hav(c,d):0),after=hav(a,c)+(d?hav(b,d):0);
-      if(after<before-1e-9){const seg=path.slice(i,j+1).reverse();path.splice(i,j-i+1,...seg);imp=true}
-    }}
-  return path;
+async function getEnd(){
+  if(S.end)return S.end;
+  for(const q of ["Calle Pico Calderón 1, 46017 Valencia","Carrer Pico Calderón 1, La Torre, València","Pico Calderón, 46017 Valencia"]){
+    try{const r=await nom(q,1);await sleep(1100);if(r){S.end=r;save();return r}}catch(e){await sleep(2000)}
+  }
+  return null;
 }
+async function roadMatrix(pts){
+  const n=pts.length,D=Array.from({length:n},()=>new Array(n).fill(0));
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++)D[i][j]=i===j?0:hav(pts[i],pts[j])*156;
+  let real=false;
+  try{
+    const B=45,bl=[];for(let i=0;i<n;i+=B)bl.push([i,Math.min(n,i+B)]);
+    for(const [a0,a1] of bl)for(const [b0,b1] of bl){
+      const idx=[];for(let i=a0;i<a1;i++)idx.push(i);
+      const sa=idx.map((_,t)=>t);let dd=sa;
+      if(a0!==b0){dd=[];for(let j=b0;j<b1;j++){idx.push(j);dd.push(idx.length-1)}}
+      const u="https://router.project-osrm.org/table/v1/driving/"+idx.map(i=>pts[i].lon+","+pts[i].lat).join(";")+"?annotations=duration&sources="+sa.join(";")+"&destinations="+dd.join(";");
+      const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),20000);
+      const r=await fetch(u,{signal:ac.signal});clearTimeout(tm);
+      const j=await r.json();if(j.code!=="Ok")throw new Error("osrm");
+      j.durations.forEach((row,ri)=>row.forEach((v,ci)=>{if(v!=null)D[a0+ri][idx[dd[ci]]]=v}));
+    }
+    real=true;
+  }catch(e){}
+  for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){const v=(D[i][j]+D[j][i])/2;D[i][j]=v;D[j][i]=v}
+  D.real=real;return D;
+}
+function solve(D,m){
+  const S0=m,E0=m+1;let left=[...Array(m).keys()],cur=S0,p=[];
+  while(left.length){let bi=0,bd=1e18;left.forEach((k,i)=>{if(D[cur][k]<bd){bd=D[cur][k];bi=i}});cur=left.splice(bi,1)[0];p.push(cur)}
+  let imp=true,it=0;
+  while(imp&&it++<100){imp=false;
+    for(let i=0;i<m-1;i++)for(let j=i+1;j<m;j++){
+      const a=i?p[i-1]:S0,b=p[i],c=p[j],d=j<m-1?p[j+1]:E0;
+      if(D[a][c]+D[b][d]<D[a][b]+D[c][d]-1e-9){p.splice(i,j-i+1,...p.slice(i,j+1).reverse());imp=true}
+    }
+    for(let i=0;i<m;i++){
+      const x=p[i],a=i?p[i-1]:S0,b=i<m-1?p[i+1]:E0,rem=D[a][x]+D[x][b]-D[a][b];
+      const q=p.slice(0,i).concat(p.slice(i+1));let bg=1e-9,bp=-1;
+      for(let k=0;k<=q.length;k++){const u=k?q[k-1]:S0,v=k<q.length?q[k]:E0,add=D[u][x]+D[x][v]-D[u][v];if(rem-add>bg){bg=rem-add;bp=k}}
+      if(bp>=0){q.splice(bp,0,x);p=q;imp=true}
+    }
+  }
+  return p;
+}
+function fixAddr(i){const k=S.order[i],p=S.pk.find(x=>x.key===k);if(!p)return;const a=prompt("Dirección correcta (calle, número):",p.addr||"");if(!a||!a.trim())return;S.pk.forEach(x=>{if(x.key===k)x.addr=a.trim()});delete S.geo[k];save();render()}
+function hav(a,b){const t=Math.PI/180,dl=(b.lat-a.lat)*t,dn=(b.lon-a.lon)*t,x=Math.sin(dl/2)**2+Math.cos(a.lat*t)*Math.cos(b.lat*t)*Math.sin(dn/2)**2;return 12742*Math.asin(Math.sqrt(x))}
 function getStart(pts){
   return new Promise(res=>{
     const fb=()=>{const c={lat:pts.reduce((s,p)=>s+p.lat,0)/pts.length,lon:pts.reduce((s,p)=>s+p.lon,0)/pts.length};let b=pts[0],bd=-1;pts.forEach(p=>{const d=hav(c,p);if(d>bd){bd=d;b=p}});res({lat:b.lat,lon:b.lon,fb:1})};
@@ -201,7 +236,13 @@ async function gpsRoute(){
     if(!ok.length){g.textContent="No se pudo ubicar ninguna calle. Revisa la conexión y repite.";btn.disabled=false;return}
     g.textContent="Calculando la mejor ruta…";
     const start=await getStart(ok.map(k=>S.geo[k]));
-    const path=optRoute(ok,start);
+    g.textContent="Calculando la ruta por carretera…";
+    const end=await getEnd();
+    const D=await roadMatrix(ok.map(k=>S.geo[k]).concat([start,end||start]));
+    const m=ok.length;
+    if(!end){for(let i=0;i<=m+1;i++){D[i][m+1]=0;D[m+1][i]=0}}
+    const path=solve(D,m).map(i=>ok[i]);
+    const apx=ok.filter(k=>S.geo[k].ap).length;
     const old={};S.pk.filter(p=>p.scanned&&!p.st).forEach(p=>{old[p.code]={s:S.sacaOf[p.key]||"?",n:p.key==="sin-direccion"?"?":stopNo(p.key)}});
     const rest=S.order.filter(k=>!path.includes(k)&&S.pk.some(p=>p.key===k));
     S.order=path.concat(rest);
@@ -215,7 +256,7 @@ async function gpsRoute(){
       if(o&&(o.s!==ns||o.n!==np))S.relabel.push({c:p.code,a:p.addr,os:o.s,on:o.n,ns,nn:np});
     });
     save();render();
-    g.textContent="Ruta lista"+(start.fb?" (NO pude leer tu ubicación: permite la ubicación en el navegador y repite)":" (saca 1 y parada 1 = lo más cercano a ti ahora)")+". "+(bad.length?bad.length+" calles sin ubicar. ":"")+(S.relabel.length?S.relabel.length+" paquetes ya escaneados cambian de número: mira Ruta → Reetiquetar.":"");
+    g.textContent="Ruta lista"+(D.real?" por carretera":" (en línea recta: sin conexión al mapa de carreteras)")+(end?", termina en Pico Calderón 1":", sin destino final")+(apx?". "+apx+" calles aproximadas: revisa las marcadas ✎":"")+(start.fb?" (NO pude leer tu ubicación: permite la ubicación en el navegador y repite)":" (saca 1 y parada 1 = lo más cercano a ti ahora)")+". "+(bad.length?bad.length+" calles sin ubicar. ":"")+(S.relabel.length?S.relabel.length+" paquetes ya escaneados cambian de número: mira Ruta → Reetiquetar.":"");
   }catch(e){g.textContent="Error al ubicar ("+e.message+"). Espera un minuto y vuelve a pulsar: continúa donde se quedó."}
   btn.disabled=false;
 }
@@ -380,7 +421,7 @@ function render(){
     const ps=S.pk.filter(p=>p.key===k);if(!ps.length||k==="sin-direccion")return "";const p0=ps[0];
     return '<div class="card stop" style="'+(dn(k)?"opacity:.55":"")+'"><div class="num">'+(i+1)+'</div><div style="flex:1;min-width:0"><b>'+esc(p0.name||"Parada")+'</b><div class="mu">'+esc(p0.addr||"Sin dirección")+'</div>'+
       (p0.win?'<div class="mu">🕒 '+esc(p0.win)+'</div>':'')+
-      '<span class="chip s" onclick="cyc(\''+esc(k)+'\')">Saca '+(S.sacaOf[k]||"–")+' ✎</span><span class="chip">'+ps.length+' paq.</span>'+'<a class="chip" target="_blank" href="'+mapUrl(k)+'">'+(S.geo[k]&&!S.geo[k].fail?(S.geo[k].ap?'📍 aprox.':'📍'):'📍?')+'</a>'+
+      '<span class="chip s" onclick="cyc(\''+esc(k)+'\')">Saca '+(S.sacaOf[k]||"–")+' ✎</span><span class="chip">'+ps.length+' paq.</span>'+'<a class="chip" target="_blank" href="'+mapUrl(k)+'">'+(S.geo[k]&&!S.geo[k].fail?(S.geo[k].ap?'📍 aprox.':'📍'):'📍?')+'</a>'+((!S.geo[k]||S.geo[k].fail||S.geo[k].ap)?'<span class="chip" onclick="fixAddr('+i+')">✎ corregir calle</span>':'')+
       ps.map(p=>'<span class="chip'+(p.scanned?' ok':'')+'" onclick="delp(\''+p.code+'\')">'+(p.scanned?'✓ ':'')+'…'+esc(p.code.slice(-4))+'</span>').join("")+
       (dn(k)?'<div style="margin-top:6px"><span class="chip ok">'+LBL[ps[0].st]+'</span> <button class="b g" onclick="setSt('+i+',\'\')">↩ Deshacer</button></div>':'<div style="margin-top:6px"><button class="b g" onclick="setSt('+i+',\'ent\')">✅ Entregado</button> <button class="b g" onclick="setSt('+i+',\'inc\')">⚠ Incidencia</button> <button class="b g" onclick="setSt('+i+',\'dir\')">📍 Dir. mal</button></div>')+
       '</div><div class="ctl"><button onclick="mv(\''+esc(k)+'\',-1)">↑</button><button onclick="mv(\''+esc(k)+'\',1)">↓</button></div></div>';
