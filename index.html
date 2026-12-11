@@ -358,17 +358,21 @@ $("org").onclick=()=>{
   keys.forEach(k=>{if(k!=="sin-direccion")S.sacaOf[k]=Math.min(5,Math.floor(cum/per+0.0001)+1);cum+=S.pk.filter(p=>p.key===k).length});
   save();render();
 };
+function sinCard(){
+  const ps=S.pk.filter(p=>p.key==="sin-direccion"&&!p.st);
+  return ps.length?'<div class="card"><b>Sin dirección ('+ps.length+')</b> <span class="mu">fuera de la ruta. Escanéalos y escribe la calle.</span><div>'+ps.map(p=>'<span class="chip">…'+esc(p.code.slice(-4))+'</span>').join("")+'</div></div>':"";
+}
 function render(){
   ensureOrder();
   const tot=S.pk.length,sc=S.pk.filter(p=>p.scanned).length,A=act();
-  $("prog").textContent=sc+" escaneados de "+tot+" paquetes · "+S.pk.filter(p=>p.st==="ent").length+" entregados · "+actv().length+" paradas pendientes";
-  let bar="";for(let s=1;s<=5;s++){const ps=S.pk.filter(p=>S.sacaOf[p.key]===s);bar+='<div><b>'+s+'</b>'+ps.filter(p=>p.scanned).length+'/'+ps.length+'</div>'}
+  $("prog").textContent=sc+" escaneados de "+tot+" paquetes · "+S.pk.filter(p=>p.st==="ent").length+" entregados · "+actv().filter(k=>k!=="sin-direccion").length+" paradas pendientes";
+  let bar="";for(let s=1;s<=5;s++){const ps=S.pk.filter(p=>S.sacaOf[p.key]===s&&p.key!=="sin-direccion");bar+='<div><b>'+s+'</b>'+ps.filter(p=>p.scanned).length+'/'+ps.length+'</div>'}
   $("sacasBar").innerHTML=bar;
-  $("stops").innerHTML=S.order.map((k,i)=>{
-    const ps=S.pk.filter(p=>p.key===k);if(!ps.length)return "";const p0=ps[0];
+  $("stops").innerHTML=sinCard()+S.order.map((k,i)=>{
+    const ps=S.pk.filter(p=>p.key===k);if(!ps.length||k==="sin-direccion")return "";const p0=ps[0];
     return '<div class="card stop" style="'+(dn(k)?"opacity:.55":"")+'"><div class="num">'+(i+1)+'</div><div style="flex:1;min-width:0"><b>'+esc(p0.name||"Parada")+'</b><div class="mu">'+esc(p0.addr||"Sin dirección")+'</div>'+
       (p0.win?'<div class="mu">🕒 '+esc(p0.win)+'</div>':'')+
-      '<span class="chip s" onclick="cyc(\''+esc(k)+'\')">Saca '+(S.sacaOf[k]||"–")+' ✎</span><span class="chip">'+ps.length+' paq.</span>'+(k!=="sin-direccion"?'<a class="chip" target="_blank" href="'+mapUrl(k)+'">'+(S.geo[k]&&!S.geo[k].fail?(S.geo[k].ap?'📍 aprox.':'📍'):'📍?')+'</a>':'')+
+      '<span class="chip s" onclick="cyc(\''+esc(k)+'\')">Saca '+(S.sacaOf[k]||"–")+' ✎</span><span class="chip">'+ps.length+' paq.</span>'+'<a class="chip" target="_blank" href="'+mapUrl(k)+'">'+(S.geo[k]&&!S.geo[k].fail?(S.geo[k].ap?'📍 aprox.':'📍'):'📍?')+'</a>'+
       ps.map(p=>'<span class="chip'+(p.scanned?' ok':'')+'" onclick="delp(\''+p.code+'\')">'+(p.scanned?'✓ ':'')+'…'+esc(p.code.slice(-4))+'</span>').join("")+
       (dn(k)?'<div style="margin-top:6px"><span class="chip ok">'+LBL[ps[0].st]+'</span> <button class="b g" onclick="setSt('+i+',\'\')">↩ Deshacer</button></div>':'<div style="margin-top:6px"><button class="b g" onclick="setSt('+i+',\'ent\')">✅ Entregado</button> <button class="b g" onclick="setSt('+i+',\'inc\')">⚠ Incidencia</button> <button class="b g" onclick="setSt('+i+',\'dir\')">📍 Dir. mal</button></div>')+
       '</div><div class="ctl"><button onclick="mv(\''+esc(k)+'\',-1)">↑</button><button onclick="mv(\''+esc(k)+'\',1)">↓</button></div></div>';
@@ -381,8 +385,8 @@ function render(){
     r+='<a class="b" target="_blank" href="https://www.google.com/maps/dir/?api=1&travelmode=driving&destination='+dest+(wp?'&waypoints='+wp:'')+'">🧭 Abrir en Maps: '+(i+1)+'–'+(i+ch.length)+'</a>';
   }
   for(let s=1;s<=5;s++){
-    const ks=actv().filter(k=>S.sacaOf[k]===s);if(!ks.length)continue;
-    r+='<div class="card"><b>Saca '+s+'</b> <span class="mu">('+S.pk.filter(p=>S.sacaOf[p.key]===s&&!p.st).length+' pendientes)</span>'+
+    const ks=actv().filter(k=>k!=="sin-direccion"&&S.sacaOf[k]===s);if(!ks.length)continue;
+    r+='<div class="card"><b>Saca '+s+'</b> <span class="mu">('+S.pk.filter(p=>S.sacaOf[p.key]===s&&!p.st&&p.key!=="sin-direccion").length+' pendientes)</span>'+
       ks.map(k=>'<div style="margin-top:6px"><span class="chip s">'+stopNo(k)+'</span> '+esc(S.pk.find(p=>p.key===k).addr||"Sin dirección")+' <span class="mu">×'+S.pk.filter(p=>p.key===k).length+'</span></div>').join("")+'</div>';
   }
   if(S.relabel.length)r+='<div class="card"><b>🔁 Reetiquetar ('+S.relabel.length+')</b><div class="mu">Estos paquetes ya escaneados tienen número nuevo. Corrige la etiqueta y pulsa Hecho.</div>'+S.relabel.map(x=>'<div style="margin-top:8px">…'+esc(x.c.slice(-4))+' · '+esc(x.a||"")+'<br><span class="chip">Saca '+x.os+' → <b>'+x.ns+'</b></span><span class="chip">Parada '+x.on+' → <b>'+x.nn+'</b></span> <button class="b g" onclick="relDone(\''+x.c+'\')">Hecho</button></div>').join("")+'</div>';
@@ -393,7 +397,7 @@ function mv(k,d){const i=S.order.indexOf(k),j=i+d;if(j<0||j>=S.order.length)retu
 function cyc(k){S.sacaOf[k]=((S.sacaOf[k]||0)%5)+1;save();render()}
 function delp(code){if(confirm("¿Quitar este paquete del listado?")){S.pk=S.pk.filter(p=>p.code!==code);save();render()}}
 function copyAll(){
-  const A=actv();let t="";for(let s=1;s<=5;s++){const ks=A.filter(k=>S.sacaOf[k]===s);if(!ks.length)continue;t+="SACA "+s+"\n"+ks.map(k=>stopNo(k)+". "+(S.pk.find(p=>p.key===k).addr||"?")+" x"+S.pk.filter(p=>p.key===k).length).join("\n")+"\n\n"}
+  const A=actv().filter(k=>k!=="sin-direccion");let t="";for(let s=1;s<=5;s++){const ks=A.filter(k=>S.sacaOf[k]===s);if(!ks.length)continue;t+="SACA "+s+"\n"+ks.map(k=>stopNo(k)+". "+(S.pk.find(p=>p.key===k).addr||"?")+" x"+S.pk.filter(p=>p.key===k).length).join("\n")+"\n\n"}
   try{navigator.clipboard.writeText(t)}catch(e){}
 }
 function reset(){if(confirm("¿Borrar todos los paquetes?")){S={pk:[],order:[],sacaOf:{},geo:{},relabel:[]};save();render();$("result").innerHTML=""}}
