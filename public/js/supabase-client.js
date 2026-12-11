@@ -29,6 +29,7 @@
     busy: false,
     lastError: null,
     lastOk: null,
+    rol: (function () { try { return localStorage.getItem(ENV.k('rol')) || null; } catch (e) { return null; } })(),
 
     cfg() { const c = readJson(LS_CFG, {}); return { url: (c.url || '').trim() || DEFAULT_URL, anonKey: (c.anonKey || '').trim() || DEFAULT_KEY }; },
     setCfg(c) { localStorage.setItem(LS_CFG, JSON.stringify(c)); },
@@ -85,7 +86,9 @@
         this.multi = true;
         const m = (data || [])[0];
         this.rol = m ? m.rol : null;
+        try { localStorage.setItem(ENV.k('rol'), this.rol || ''); } catch (e) { /* noop */ }
         this.empresa = m ? { id: m.empresa_id, nombre: m.tcgo_empresas && m.tcgo_empresas.nombre } : null;
+        if (this.rol === 'repartidor') this.ready = true, await this.pullFlotas();
         return this.empresa;
       } catch (e) { this.lastError = e.message || String(e); return undefined; }
     },
@@ -101,6 +104,25 @@
       const { data, error } = await sb.rpc('tcgo_anadir_miembro', { p_empresa: this.empresa && this.empresa.id, p_email: email, p_rol: rol || 'repartidor' });
       if (error) { this.lastError = error.message; return false; }
       return !!data;
+    },
+    /** Repartidor: usa las flotas/tarifas de su empresa (las define el admin). Las jornadas locales se reasignan a ellas. */
+    async pullFlotas() {
+      if (this.rol !== 'repartidor' || !(await this.init())) return false;
+      const { data, error } = await this.sb.from('tcgo_flotas').select('*').order('created_at');
+      if (error) { this.lastError = error.message; return false; }
+      if (!data || !data.length) return false;
+      const st = TcGo.store.state;
+      const flotas = data.map((r) => ({
+        id: r.id, nombre: r.nombre, tarifa_principal: +r.tarifa_principal || 0, tarifa_adicional: +r.tarifa_adicional || 0,
+        umbral_kg: +r.umbral_kg || 5, supl_pesado: +r.supl_pesado || 0, supl_extra_kg: +r.supl_extra_kg || 0, num_sacas: +r.num_sacas || 5,
+        retorno: { texto: r.retorno_texto || '', lat: r.retorno_lat, lng: r.retorno_lng },
+      }));
+      const ids = {}; flotas.forEach((f) => { ids[f.id] = true; });
+      Object.keys(st.jornadas || {}).forEach((k) => { const j = st.jornadas[k]; if (j && !ids[j.flota_id]) j.flota_id = flotas[0].id; });
+      st.flotas = flotas;
+      if (!ids[st.flotaActiva]) st.flotaActiva = flotas[0].id;
+      TcGo.store.save();
+      return true;
     },
     async logout() { try { if (this.sb) await this.sb.auth.signOut(); } catch (e) { /* noop */ } this.ready = false; this.needLogin = true; },
     async userEmail() { try { const sb = await this.client(); const { data } = await sb.auth.getUser(); return (data && data.user && data.user.email) || ''; } catch (e) { return ''; } },
