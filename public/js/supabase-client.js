@@ -73,6 +73,35 @@
       this.needLogin = false; this.ready = true; this.lastError = null;
       return true;
     },
+    /** Empresa y rol del usuario. null = el esquema aún no es multiempresa (modo propietario). */
+    async membership() {
+      try {
+        const sb = await this.client();
+        const { data, error } = await sb.from('tcgo_miembros').select('empresa_id,rol,tcgo_empresas(nombre)').limit(1);
+        if (error) {
+          if (/tcgo_miembros|schema cache|does not exist|PGRST20/.test(error.message || '') || error.code === 'PGRST205' || error.code === '42P01') { this.multi = false; this.rol = 'admin'; return null; }
+          throw error;
+        }
+        this.multi = true;
+        const m = (data || [])[0];
+        this.rol = m ? m.rol : null;
+        this.empresa = m ? { id: m.empresa_id, nombre: m.tcgo_empresas && m.tcgo_empresas.nombre } : null;
+        return this.empresa;
+      } catch (e) { this.lastError = e.message || String(e); return undefined; }
+    },
+    async crearEmpresa(nombre) {
+      const sb = await this.client();
+      const { error } = await sb.rpc('tcgo_crear_empresa', { p_nombre: nombre });
+      if (error) { this.lastError = error.message; return false; }
+      await this.membership();
+      return true;
+    },
+    async anadirMiembro(email, rol) {
+      const sb = await this.client();
+      const { data, error } = await sb.rpc('tcgo_anadir_miembro', { p_empresa: this.empresa && this.empresa.id, p_email: email, p_rol: rol || 'repartidor' });
+      if (error) { this.lastError = error.message; return false; }
+      return !!data;
+    },
     async logout() { try { if (this.sb) await this.sb.auth.signOut(); } catch (e) { /* noop */ } this.ready = false; this.needLogin = true; },
     async userEmail() { try { const sb = await this.client(); const { data } = await sb.auth.getUser(); return (data && data.user && data.user.email) || ''; } catch (e) { return ''; } },
 
@@ -194,13 +223,14 @@
     syncState() {
       const s = TcGo.store.state;
       if (!s) return;
-      this.enqueue('tcgo_flotas', s.flotas.map((f) => this.flotaRow(f)));
+      const admin = this.rol !== 'repartidor';
+      if (admin) this.enqueue('tcgo_flotas', s.flotas.map((f) => this.flotaRow(f)));
       const j = TcGo.store.jornada(false);
       if (j) {
         const r = this.rowsFromJornada(j);
         Object.keys(r).forEach((t) => this.enqueue(t, r[t]));
       }
-      s.cortes.forEach((c) => { if (!c.synced) { this.enqueue('tcgo_cortes', [this.corteRow(c)]); c.synced = true; } });
+      if (admin) s.cortes.forEach((c) => { if (!c.synced) { this.enqueue('tcgo_cortes', [this.corteRow(c)]); c.synced = true; } });
     },
     scheduleSync: util.debounce(function () {
       if (!TcGo.db.configured()) return;

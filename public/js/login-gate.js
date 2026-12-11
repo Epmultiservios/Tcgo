@@ -35,9 +35,37 @@
       p.value = '';
       b.disabled = false; b.textContent = 'Entrar';
       if (!ok) { m.textContent = db.lastError || 'No se pudo iniciar sesión'; return; }
-      hide();
-      try { db.syncState(); db.flush(); } catch (e) { /* noop */ }
-      window.dispatchEvent(new Event('tcgo-login'));
+      await afterLogin();
+    };
+  }
+  /** Tras iniciar sesión: si el usuario no pertenece a ninguna empresa, pide el nombre y la crea. */
+  async function afterLogin() {
+    const emp = await db.membership();
+    if (emp === null && db.multi) { askCompany(); return; }
+    done();
+  }
+  function done() {
+    hide();
+    try { db.syncState(); db.flush(); } catch (e) { /* noop */ }
+    window.dispatchEvent(new Event('tcgo-login'));
+  }
+  function askCompany() {
+    const f = el.querySelector('#lgForm');
+    f.innerHTML =
+      '<div style="font-weight:700;font-size:1.1rem">Tu empresa</div>' +
+      '<div style="font-size:.85rem;color:#64748b">Crea tu empresa de reparto. Después podrás añadir repartidores por correo (deben tener cuenta). Si te invita otra empresa, pídele que te añada y vuelve a entrar.</div>' +
+      '<input id="lgEmp" placeholder="Nombre de la empresa" required minlength="2" maxlength="80" style="padding:12px;border:1px solid #e5e7eb;border-radius:10px;font-size:1rem">' +
+      '<div id="lgMsg" style="color:#b91c1c;font-size:.85rem;min-height:1.1em"></div>' +
+      '<button id="lgGo" type="submit" style="padding:13px;border:0;border-radius:10px;background:#635bff;color:#fff;font-weight:700;font-size:1rem">Crear empresa</button>' +
+      '<button id="lgSkip2" type="button" style="padding:10px;border:0;background:none;color:#64748b;font-size:.9rem">Ahora no</button>';
+    f.querySelector('#lgSkip2').onclick = function () { try { sessionStorage.setItem(SKIP, '1'); } catch (e) { /* noop */ } hide(); };
+    f.onsubmit = async function (ev) {
+      ev.preventDefault();
+      const b = f.querySelector('#lgGo'); b.disabled = true;
+      const ok = await db.crearEmpresa(f.querySelector('#lgEmp').value);
+      b.disabled = false;
+      if (!ok) { f.querySelector('#lgMsg').textContent = db.lastError || 'No se pudo crear la empresa'; return; }
+      done();
     };
   }
   function hide() { if (el) { el.remove(); el = null; } }
@@ -48,7 +76,7 @@
       if (sessionStorage.getItem(SKIP)) return;
       const sb = await db.client();
       const { data } = await sb.auth.getSession();
-      if (data && data.session) { db.needLogin = false; return; }
+      if (data && data.session) { db.needLogin = false; const emp = await db.membership(); if (emp === null && db.multi && document.body && !sessionStorage.getItem(SKIP)) { build(); askCompany(); } return; }
       db.needLogin = true;
       if (document.body) build();
     } catch (e) { /* sin SDK/red: no bloquear */ }
