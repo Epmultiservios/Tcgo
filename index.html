@@ -31,7 +31,7 @@ textarea{min-height:140px}
 .row{display:flex;gap:10px;justify-content:center;align-items:flex-end}
 .stop{display:flex;gap:10px;align-items:flex-start}
 .num{min-width:42px;height:42px;border-radius:50%;background:var(--pr);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:18px}
-.chip{display:inline-block;padding:3px 9px;border-radius:99px;background:var(--bg);border:1px solid var(--bd);font-size:13px;margin:2px 3px 0 0;color:var(--tx);text-decoration:none}
+.chip{display:inline-block;padding:3px 9px;border-radius:99px;background:var(--bg);border:1px solid var(--bd);font-size:13px;margin:2px 3px 0 0}
 .chip.ok{background:#dcfce7;color:#166534;border-color:#86efac}
 .chip.s{background:#dbeafe;color:#1e40af;border-color:#93c5fd;font-weight:700}
 .mu{color:var(--mu);font-size:14px}
@@ -180,7 +180,7 @@ function getStart(pts){
   return new Promise(res=>{
     const fb=()=>{const c={lat:pts.reduce((s,p)=>s+p.lat,0)/pts.length,lon:pts.reduce((s,p)=>s+p.lon,0)/pts.length};let b=pts[0],bd=-1;pts.forEach(p=>{const d=hav(c,p);if(d>bd){bd=d;b=p}});res({lat:b.lat,lon:b.lon,fb:1})};
     if(!navigator.geolocation)return fb();
-    navigator.geolocation.getCurrentPosition(p=>res({lat:p.coords.latitude,lon:p.coords.longitude}),fb,{timeout:8000,maximumAge:60000});
+    navigator.geolocation.getCurrentPosition(p=>res({lat:p.coords.latitude,lon:p.coords.longitude}),fb,{enableHighAccuracy:true,timeout:15000,maximumAge:30000});
   });
 }
 async function gpsRoute(){
@@ -206,7 +206,7 @@ async function gpsRoute(){
       if(o&&(o.s!==ns||o.n!==np))S.relabel.push({c:p.code,a:p.addr,os:o.s,on:o.n,ns,nn:np});
     });
     save();render();
-    g.textContent="Ruta lista"+(start.fb?" (sin tu ubicación: empieza por un extremo)":" (empieza en tu ubicación)")+". "+(bad.length?bad.length+" calles sin ubicar. ":"")+(S.relabel.length?S.relabel.length+" paquetes ya escaneados cambian de número: mira Ruta → Reetiquetar.":"");
+    g.textContent="Ruta lista"+(start.fb?" (NO pude leer tu ubicación: permite la ubicación en el navegador y repite)":" (saca 1 y parada 1 = lo más cercano a ti ahora)")+". "+(bad.length?bad.length+" calles sin ubicar. ":"")+(S.relabel.length?S.relabel.length+" paquetes ya escaneados cambian de número: mira Ruta → Reetiquetar.":"");
   }catch(e){g.textContent="Error al ubicar ("+e.message+"). Espera un minuto y vuelve a pulsar: continúa donde se quedó."}
   btn.disabled=false;
 }
@@ -313,7 +313,7 @@ $("jf").addEventListener("change",async e=>{
   try{const arr=JSON.parse(await f.text());
     S={pk:arr.map(o=>({code:o.c,name:"",addr:o.a,key:keyOf(o.a),win:"",scanned:false})),order:[],sacaOf:{},geo:{},relabel:[]};
     ensureOrder();save();render();
-    $("stops").insertAdjacentHTML("afterbegin",'<div class="card">Cargados '+arr.length+' paquetes. Pulsa «Ruta por GPS».</div>')}
+    $("stops").insertAdjacentHTML("afterbegin",'<div class="card">Cargados '+arr.length+' paquetes. Pulsa «Organizar ruta».</div>')}
   catch(err){$("stops").insertAdjacentHTML("afterbegin",'<div class="card">Archivo no válido.</div>')}
   e.target.value="";
 });
