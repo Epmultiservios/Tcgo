@@ -14,6 +14,7 @@
   const LS_CFG = ENV.k('cfg');
   const LS_Q = ENV.k('sync_queue');
   const LS_DEL = ENV.k('del_queue');
+  const LS_DELJ = ENV.k('del_jornadas');
   // Proyecto Supabase de la Suite TC (URL y clave publicable: públicas por diseño; la seguridad la dan RLS + login)
   const DEFAULT_URL = 'https://ssmwajfrhjmztimzzsiz.supabase.co';
   const DEFAULT_KEY = 'sb_publishable_32onoH9geHepFgI-4iAq7A_NZmAGjau';
@@ -181,6 +182,13 @@
       } catch (e) { /* lleno: se reintentará */ }
       if (this.configured()) this.flush();
     },
+    /** Borra una ruta entera (también en el servidor): sus filas y la propia jornada. */
+    borrarJornada(jid) {
+      const q = readJson(LS_Q, {});
+      if (q.tcgo_jornadas) { delete q.tcgo_jornadas[jid]; if (!Object.keys(q.tcgo_jornadas).length) delete q.tcgo_jornadas; }
+      try { localStorage.setItem(LS_Q, JSON.stringify(q)); const d = readJson(LS_DELJ, []); if (d.indexOf(jid) < 0) d.push(jid); localStorage.setItem(LS_DELJ, JSON.stringify(d)); } catch (e) { /* noop */ }
+      this.limpiarJornada(jid);
+    },
     pendingDeletes() { return readJson(LS_DEL, []).length; },
 
     /** Vuelca la cola a Supabase (idempotente: upsert por id). */
@@ -194,6 +202,11 @@
           for (const t of ['tcgo_paquetes', 'tcgo_entregas', 'tcgo_paradas']) {
             const { error } = await this.sb.from(t).delete().eq('jornada_id', jid);
             if (error) throw new Error(t + ': ' + error.message);
+          }
+          if (readJson(LS_DELJ, []).indexOf(jid) >= 0) {
+            const { error } = await this.sb.from('tcgo_jornadas').delete().eq('id', jid);
+            if (error) throw new Error('tcgo_jornadas: ' + error.message);
+            localStorage.setItem(LS_DELJ, JSON.stringify(readJson(LS_DELJ, []).filter((x) => x !== jid)));
           }
           localStorage.setItem(LS_DEL, JSON.stringify(readJson(LS_DEL, []).filter((x) => x !== jid)));
         }

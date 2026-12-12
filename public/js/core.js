@@ -256,7 +256,7 @@
           (ro ? '' : '<button class="btn sm pri" id="rbNew">+ Ruta</button>') + '</div>' +
           (ro ? '' : '<div class="row" style="gap:8px;margin-top:8px"><label class="f grow" style="margin:0">Flota de esta ruta<select id="rbF">' +
             st.flotas.map((f) => '<option value="' + f.id + '"' + (f.id === j.flota_id ? ' selected' : '') + '>' + esc(f.nombre) + '</option>').join('') + '</select></label>' +
-            '<button class="btn sm" id="rbName" style="align-self:end">✎ Nombre</button></div>');
+            '<button class="btn sm" id="rbName" style="align-self:end">✎ Nombre</button><button class="btn sm bad" id="rbDel" style="align-self:end" aria-label="Borrar ruta">🗑</button></div>');
         const $ = (q) => el.querySelector(q);
         $('#rbJ').onchange = (e) => { st.jornadaActiva = e.target.value; store.save(); render(); onChange && onChange(store.jornada()); };
         if (ro) return;
@@ -268,6 +268,15 @@
         $('#rbName').onclick = () => {
           const cur = store.jornada(), n = prompt('Nombre de la ruta (ej. «Sueca mañana»)', cur.nombre || '');
           if (n === null) return; cur.nombre = n.trim().slice(0, 60); store.save(); render(); onChange && onChange(cur);
+        };
+        $('#rbDel').onclick = () => {
+          const cur = store.jornada(), n = (cur.paquetes || []).length;
+          if (!confirm('¿Borrar la ruta «' + (cur.nombre || 'Ruta') + '» del ' + cur.fecha + ' con ' + n + ' paquetes?\nSe borra también del servidor y no se puede deshacer.')) return;
+          if (TcGo.db && TcGo.db.borrarJornada) TcGo.db.borrarJornada(cur.id);
+          delete st.jornadas[cur.id];
+          const rest = Object.values(st.jornadas).sort((a, b) => b.fecha.localeCompare(a.fecha));
+          st.jornadaActiva = rest.length ? rest[0].id : null;
+          const nj = store.jornada(); store.save(); render(); onChange && onChange(nj); util.toast('Ruta borrada', 'ok');
         };
         $('#rbNew').onclick = () => {
           const f = store.flota(store.jornada().flota_id) || store.activeFlota();
