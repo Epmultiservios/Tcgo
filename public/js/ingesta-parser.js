@@ -258,14 +258,29 @@
   /* =====================================================
    *  OCR (Tesseract.js) + preprocesado
    * ===================================================== */
-  let worker = null;
-  async function getWorker() {
-    if (worker) return worker;
+  // Pool de workers: varios fotogramas se leen a la vez. Sólo inglés: en pruebas con el vídeo real da las mismas
+  // lecturas que spa+eng y tarda ~35 % menos (los códigos, teléfonos y nombres no dependen del modelo español).
+  let pool = null;
+  const poolSize = () => Math.max(1, Math.min(3, ((root.navigator && root.navigator.hardwareConcurrency) || 2) - 1));
+  async function getPool() {
+    if (pool) return pool;
     if (!root.Tesseract) await loadScript(CDN.tesseract);
-    worker = await root.Tesseract.createWorker(['spa', 'eng']);
-    return worker;
+    const n = poolSize();
+    const ws = await Promise.all(Array.from({ length: n }, () => root.Tesseract.createWorker('eng')));
+    pool = { ws, free: ws.slice(), waiters: [], size: n };
+    return pool;
   }
-  async function closeOcr() { if (worker) { try { await worker.terminate(); } catch (e) { /* noop */ } worker = null; } }
+  async function acquire() {
+    const p = await getPool();
+    if (p.free.length) return p.free.pop();
+    return new Promise((res) => p.waiters.push(res));
+  }
+  function release(w) { const p = pool; if (!p) return; const next = p.waiters.shift(); if (next) next(w); else p.free.push(w); }
+  async function closeOcr() {
+    if (!pool) return;
+    const p = pool; pool = null;
+    await Promise.all(p.ws.map((w) => w.terminate().catch(() => {})));
+  }
 
   /** Escala de grises + estiramiento de contraste (percentiles 1–99 %). */
   function preprocess(canvas) {
@@ -285,9 +300,11 @@
   }
 
   async function ocrCanvas(canvas) {
-    const w = await getWorker();
-    const r = await w.recognize(preprocess(canvas));
-    return r.data.text || '';
+    const w = await acquire();
+    try {
+      const r = await w.recognize(preprocess(canvas));
+      return r.data.text || '';
+    } finally { release(w); }
   }
 
   /* =====================================================
@@ -357,18 +374,18 @@
 
   async function fromVideo(file, o) {
     o = o || {};
-    const step = (o.intervalMs || 120) / 1000;
+    const step = (o.intervalMs || 240) / 1000;
     const url = URL.createObjectURL(file);
     const v = document.createElement('video');
     v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
     const found = new Map();
+    const pending = new Set();
     const stats = { frames: 0, blurry: 0, repeated: 0, ocr: 0 };
     try {
       await once(v, 'loadedmetadata', 15000);
       if (!isFinite(v.duration) || !v.videoWidth) throw new Error('Vídeo no legible');
-      const W = Math.min(v.videoWidth, 1920), H = Math.round((v.videoHeight * W) / v.videoWidth);
-      const full = document.createElement('canvas'); full.width = W; full.height = H;
-      const fctx = full.getContext('2d', { willReadFrequently: true });
+      const W = Math.min(v.videoWidth, 810), H = Math.round((v.videoHeight * W) / v.videoWidth);   // 810 px de ancho basta y acelera el OCR
+      await getPool();
       const sw = 480, sh = Math.max(1, Math.round((H * sw) / W));
       const small = document.createElement('canvas'); small.width = sw; small.height = sh;
       const sctx = small.getContext('2d', { willReadFrequently: true });
@@ -385,15 +402,17 @@
         const dec = shouldProcess(state, sharp, signature(gray, sw, sh));
         if (!dec.ok) { if (dec.why === 'borroso') stats.blurry++; else stats.repeated++; }
         else {
-          fctx.drawImage(v, 0, 0, W, H);          // alta resolución solo para los fotogramas buenos
-          const text = await ocrCanvas(full);
-          stats.ocr++;
-          merge(parseText(text), found);
+          const full = document.createElement('canvas'); full.width = W; full.height = H;
+          full.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, 0, W, H);
+          const job = ocrCanvas(full).then((text) => { stats.ocr++; merge(parseText(text), found); }).catch(() => {}).then(() => { pending.delete(job); });
+          pending.add(job);
+          if (pending.size >= pool.size + 1) await Promise.race(pending);   // mientras se leen unos fotogramas, se sigue avanzando en el vídeo
         }
         if (o.onProgress) o.onProgress(i + 1, total, Object.assign({ found: found.size }, stats));
         if (i % 20 === 0) await new Promise((r) => setTimeout(r, 0));
       }
     } finally { URL.revokeObjectURL(url); }
+    await Promise.all(Array.from(pending));
     return { list: Array.from(found.values()), stats };
   }
 

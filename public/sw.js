@@ -1,5 +1,5 @@
 /* TcGo · Service Worker: la app abre sin cobertura (shell en caché + CDN en runtime) */
-const VER = 'tcgo-v3';
+const VER = 'tcgo-v4';
 const SHELL = [
   'index.html', 'ingesta.html', 'liquidacion.html', 'tarifas.html',
   'css/app.css', 'js/env.js', 'js/core.js', 'js/supabase-client.js', 'js/login-gate.js', 'js/geo-cache.js', 'js/routing-engine.js', 'js/ingesta-parser.js',

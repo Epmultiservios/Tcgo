@@ -218,7 +218,7 @@
   const NAV = [
     ['escanear', 'Escanear', 'index.html#escanear'],
     ['ruta', 'Ruta', 'index.html#ruta'],
-    ['ingesta', 'Ingesta', 'ingesta.html'],
+    ['ingesta', 'Cargar', 'ingesta.html'],
     ['liquidacion', 'Liquidación', 'liquidacion.html'],
   ];
   TcGo.ui = {

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#635bff">
-<title>TcGo · Ingesta</title>
+<title>TcGo · Cargar</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="css/app.css">
@@ -31,7 +31,7 @@
       <button class="btn pri" id="parse">Analizar texto</button>
       <label class="btn" style="cursor:pointer">📁 Archivos<input type="file" id="file" multiple hidden accept="video/*,.mp4,.mov,.webm,image/*,.pdf,.xlsx,.xls,.csv,.tsv,.json,.txt"></label>
     </div>
-    <div class="tiny muted" style="margin-top:8px">Vídeo de pantalla con scroll rápido (.mp4 .mov .webm), capturas, Excel, CSV, PDF, JSON o texto. Se muestrea cada 120 ms, se descartan fotogramas borrosos y se deduplica por waybill. Columnas reconocidas: Tracking, Dirección, CP, Municipio, Destinatario, Teléfono, Peso.</div>
+    <div class="tiny muted" style="margin-top:8px">Vídeo de pantalla con scroll rápido (.mp4 .mov .webm), capturas, Excel, CSV, PDF, JSON o texto. Se muestrea cada 240 ms, se descartan fotogramas borrosos y se deduplica por waybill. Columnas reconocidas: Tracking, Dirección, CP, Municipio, Destinatario, Teléfono, Peso.</div>
     <div id="fileBox" style="margin-top:10px" hidden><div class="banner info"><span id="fileMsg"></span><div class="progress" style="margin-top:8px"><i id="fileBar"></i></div><button class="btn sm" id="fileCancel" style="margin-top:8px">Cancelar</button></div></div>
   </div>
 
@@ -91,7 +91,7 @@
   let planning = false, planMsg = '', planPct = 0;
   let addedSeq = Date.now();
 
-  TcGo.ui.mount('ingesta', 'Ingesta de manifiestos');
+  TcGo.ui.mount('ingesta', 'Cargar manifiestos');
 
   const parseManifest = (t) => TcGo.ingesta.parseText(t);
 
