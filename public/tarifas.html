@@ -215,6 +215,11 @@
       }
       box.appendChild(d);
       if (admin && m.rol !== 'admin') {
+        const st = TcGo.store.state; st.repActivos = st.repActivos || {};
+        const lab = document.createElement('label'); lab.className = 'row'; lab.style.cssText = 'gap:6px;width:100%;padding-top:4px';
+        const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!st.repActivos[m.user_id];
+        cb.onchange = () => { if (cb.checked) st.repActivos[m.user_id] = true; else delete st.repActivos[m.user_id]; TcGo.store.save(); };
+        lab.appendChild(cb); lab.appendChild(document.createTextNode(' Reparte en la ruta de hoy (se usa en Ruta → Repartidores → Repartir)')); box.appendChild(lab);
         const t = tr[m.user_id] || {}, w = document.createElement('div');
         w.style.cssText = 'width:100%;padding:6px 0 10px';
         const f = (k, lbl, v) => '<label class="f" style="flex:1;min-width:92px">' + lbl + '<input type="number" step="0.01" min="0" data-k="' + k + '" value="' + (v == null ? '' : v) + '"></label>';

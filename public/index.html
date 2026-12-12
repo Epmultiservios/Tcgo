@@ -609,8 +609,22 @@
       r.sacas.map((s) => '<div class="row sp" style="padding:8px 0;border-top:1px solid var(--line);gap:8px"><div><b>SACA ' + s.saca + '</b><div class="small muted">' + s.n + ' paquetes</div></div>' +
         '<select data-saca="' + s.saca + '"><option value="">— sin asignar —</option>' + eq.map((m) => '<option value="' + m.user_id + '"' + (j.asign[s.saca] === m.user_id ? ' selected' : '') + '>' + esc(m.email) + '</option>').join('') + '</select></div>').join('') +
       '<div class="small" style="margin-top:8px">' + Object.keys(cnt).map((k) => '<span class="chip ' + (k ? 'pri' : 'warn') + '" style="margin-right:6px">' + esc(k ? name(k) : 'sin asignar') + ': ' + cnt[k] + '</span>').join('') + '</div>' +
+      '<div class="btns" style="margin-top:10px"><button class="btn" id="autoBtn">⚖ Repartir sacas entre los de hoy</button></div>' +
       '<div class="btns" style="margin-top:10px"><button class="btn pri" id="shareBtn">📤 Compartir ruta con los asignados</button><button class="btn ghost" id="asgClose">Cerrar</button></div><div class="small muted" id="shareMsg" style="margin-top:6px"></div></div>';
     $('#asgClose').onclick = () => renderAsign(false);
+    $('#autoBtn').onclick = () => {
+      const act = store.state.repActivos || {};
+      let ids = eq.filter((m) => act[m.user_id]).map((m) => m.user_id);
+      if (!ids.length) ids = eq.map((m) => m.user_id);                       // si no marcaste a nadie en Equipo, entran todos
+      const load = {}; ids.forEach((id) => { load[id] = 0; });
+      j.asign = {};
+      r.sacas.slice().sort((a, b) => b.n - a.n).forEach((sc) => {            // la saca más grande al que menos lleva
+        const id = ids.reduce((m, x) => (load[x] < load[m] ? x : m), ids[0]);
+        j.asign[sc.saca] = id; load[id] += sc.n;
+      });
+      save(); renderAsign(true);
+      if (r.sacas.length < ids.length) util.toast('Hay menos sacas (' + r.sacas.length + ') que repartidores (' + ids.length + '): alguno queda sin saca', 'bad');
+    };
     box.querySelectorAll('select[data-saca]').forEach((el) => { el.onchange = () => { if (el.value) j.asign[el.dataset.saca] = el.value; else delete j.asign[el.dataset.saca]; save(); renderAsign(true); }; });
     $('#shareBtn').onclick = async () => {
       $('#shareMsg').textContent = 'Enviando…';
