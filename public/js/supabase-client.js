@@ -102,9 +102,10 @@
     },
     async anadirMiembro(email, rol) {
       const sb = await this.client();
+      this.lastError = '';
       const { data, error } = await sb.rpc('tcgo_anadir_miembro', { p_empresa: this.empresa && this.empresa.id, p_email: email, p_rol: rol || 'repartidor' });
-      if (error) { this.lastError = error.message; return false; }
-      return !!data;
+      if (error) { this.lastError = error.message; return { ok: false, error: error.message }; }
+      return data ? { ok: true } : { ok: false, noAccount: true };
     },
     /** Repartidor: usa las flotas/tarifas de su empresa (las define el admin). Las jornadas locales se reasignan a ellas. */
     async pullFlotas() {

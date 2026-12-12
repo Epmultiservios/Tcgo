@@ -55,3 +55,19 @@ eq(P.shouldProcess(st,5,sig).ok,false,'descarta borroso'); eq(P.shouldProcess(st
   P.scanLotes('Julia Lledo\n620520573\nTotal de paquetes 3',a);
   eq(P.lotesTotal(a),{tarjetas:2,paquetes:5},'lotes: 2 tarjetas, 5 paquetes (sin contar dos veces la misma)'); }
 console.log(fail?fail+' FALLOS':'TODO OK'); process.exit(fail?1:0);
+
+// ---- lotes ("Entregado en lote", sin códigos) ----
+{
+  const P = TcGo.ingesta;
+  const txt = [
+    '46410, SUECA', 'Carrer de Cullera, 17, 46410 Sueca, Valencia, España', 'Entregado en lote 0',
+    '8, Julia Lledo', 'DU 620520573', 'S Total de paquetes 3', '9 CARRER CULLERA 17 Med movil',
+  ].join('\n');
+  const l = P.parseLotes(txt);
+  assert.strictEqual(l.length, 1, 'un lote');
+  assert.strictEqual(l[0].tel, '620520573'); assert.strictEqual(l[0].n, 3); assert.strictEqual(l[0].cp, '46410');
+  assert.strictEqual(l[0].dest, 'Julia Lledo');
+  const m = new Map(); P.mergeLotes(l, m); P.mergeLotes(l, m);
+  assert.strictEqual(P.lotesList(m).length, 1, 'mismo teléfono = un solo lote');
+  console.log('lotes OK');
+}

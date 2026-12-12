@@ -217,9 +217,13 @@
   }
   $('#eqBtn').onclick = async () => {
     const em = $('#eqEmail').value.trim(); if (!em) return;
-    const ok = await TcGo.db.anadirMiembro(em, $('#eqRol').value);
-    $('#eqMsg').textContent = ok ? 'Añadido: ' + em : (TcGo.db.lastError || 'Ese correo no tiene cuenta todavía');
-    if (ok) { $('#eqEmail').value = ''; equipo(); }
+    if (!TcGo.db.empresa) { $('#eqMsg').textContent = 'Inicia sesión primero (Conexión con Supabase) para gestionar tu equipo.'; return; }
+    $('#eqMsg').textContent = 'Añadiendo…';
+    const r = await TcGo.db.anadirMiembro(em, $('#eqRol').value);
+    $('#eqMsg').textContent = r.ok ? 'Añadido: ' + em
+      : r.noAccount ? 'Ese correo aún no tiene cuenta. Créala en Supabase → Authentication → Users → Add user (correo + contraseña) y pulsa Añadir otra vez.'
+      : 'No se pudo añadir: ' + (r.error || 'error desconocido');
+    if (r.ok) { $('#eqEmail').value = ''; equipo(); }
   };
   window.addEventListener('tcgo-login', equipo);
   setTimeout(equipo, 1500);
