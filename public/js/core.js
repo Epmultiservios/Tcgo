@@ -237,7 +237,7 @@
       n.innerHTML = NAV.map((x) => '<a href="' + x[2] + '" data-nav="' + x[0] + '" class="' + (x[0] === active ? 'on' : '') + '">' + ICON[x[0]] + x[1] + '</a>').join('');
       document.body.appendChild(n);
       const sp = document.getElementById('syncpill');
-      if (sp) { sp.style.cursor = 'pointer'; sp.onclick = () => { const d = TcGo.db; if (!d) return; alert('Estado de sincronización\n\n' + sp.textContent + '\n' + (d.lastError ? 'Error: ' + d.lastError : 'Sin errores') + '\nPendientes: ' + (d.pending() + d.pendingDeletes())); if (d.configured()) d.flush().then(() => this.refreshSync()); }; }
+      if (sp) { sp.style.cursor = 'pointer'; sp.onclick = async () => { const d = TcGo.db; if (!d) return; if (d.configured() && TcGo.ui.openLogin) { try { const sb = await d.client(); const r = await sb.auth.getSession(); if (!(r.data && r.data.session)) { TcGo.ui.openLogin(); return; } } catch (e) { /* noop */ } } alert('Estado de sincronización\n\n' + sp.textContent + '\n' + (d.lastError ? 'Error: ' + d.lastError : 'Sin errores') + '\nPendientes: ' + (d.pending() + d.pendingDeletes())); if (d.configured()) d.flush().then(() => this.refreshSync()); }; }
       this.refreshSync();
       setInterval(() => this.refreshSync(), 3000);
       window.addEventListener('online', () => this.refreshSync());

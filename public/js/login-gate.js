@@ -82,6 +82,9 @@
     } catch (e) { /* sin SDK/red: no bloquear */ }
   }
 
+  /** Abrir la pantalla de entrada a mano (p. ej. al tocar el aviso «Inicia sesión»). */
+  TcGo.ui = TcGo.ui || {};
+  TcGo.ui.openLogin = function () { try { sessionStorage.removeItem(SKIP); } catch (e) { /* noop */ } if (!el && document.body) build(); };
   window.addEventListener('load', function () { setTimeout(check, 600); });
   window.addEventListener('online', function () { setTimeout(check, 600); });
 })();
