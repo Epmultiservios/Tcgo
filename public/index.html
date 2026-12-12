@@ -353,7 +353,7 @@
     const stops = M.sortedStops(j).filter((s) => s.num != null);
     const box = $('#list');
     if (!j.paquetes.length) {
-      box.innerHTML = '<div class="card"><h3>Sin paquetes</h3><p class="muted">Carga el manifiesto en <a href="ingesta.html">Cargar</a>.</p></div>'; return;
+      box.innerHTML = '<div class="card"><h3>Sin paquetes</h3><p class="muted">Carga el manifiesto en <a href="ingesta">Cargar</a>.</p></div>'; return;
     }
     const html = stops.map((s) => {
       const ds = M.deliveries(j, s.key);

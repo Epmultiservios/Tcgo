@@ -4,7 +4,7 @@
  * Cada cambio se encola (localStorage 'tcgo_sync_queue', deduplicado por id) y se
  * vuelca a Supabase cuando hay red. Sin URL/KEY configuradas, la app funciona 100 % local.
  *
- * Configuración: tarifas.html > "Conexión Supabase" (se guarda en localStorage 'tcgo_cfg').
+ * Configuración: Tarifas > "Conexión Supabase" (se guarda en localStorage 'tcgo_cfg').
  */
 (function () {
   'use strict';

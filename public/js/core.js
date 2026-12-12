@@ -216,10 +216,10 @@
     liquidacion: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M14.5 9a3 3 0 1 0 0 6M8.5 11h5M8.5 13h5"/></svg>',
   };
   const NAV = [
-    ['escanear', 'Escanear', 'index.html#escanear'],
-    ['ruta', 'Ruta', 'index.html#ruta'],
-    ['ingesta', 'Cargar', 'ingesta.html'],
-    ['liquidacion', 'Liquidación', 'liquidacion.html'],
+    ['escanear', 'Escanear', './#escanear'],
+    ['ruta', 'Ruta', './#ruta'],
+    ['ingesta', 'Cargar', 'ingesta'],
+    ['liquidacion', 'Liquidación', 'liquidacion'],
   ];
   TcGo.ui = {
     mount(active, subtitle) {
@@ -228,7 +228,7 @@
       h.innerHTML =
         '<div class="brand"><span class="logo">TC</span><div><b>TcGo</b><small>' + util.esc(subtitle || '') + '</small></div></div>' +
         '<div class="top-r"><span id="syncpill" class="pill">…</span>' +
-        '<a href="tarifas.html" class="icon-btn' + (active === 'tarifas' ? ' on' : '') + '" aria-label="Tarifas">⚙</a></div>';
+        '<a href="tarifas" class="icon-btn' + (active === 'tarifas' ? ' on' : '') + '" aria-label="Tarifas">⚙</a></div>';
       document.body.prepend(h);
       const n = document.createElement('nav');
       n.className = 'bnav';

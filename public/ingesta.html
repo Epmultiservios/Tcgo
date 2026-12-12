@@ -207,7 +207,7 @@
     if (planning) h = '<div class="banner info"><span>' + esc(planMsg) + '</span><div class="progress" style="margin-top:8px"><i style="width:' + planPct + '%"></i></div></div>';
     else {
       if (m.warning) h += '<div class="banner warn" style="margin-bottom:10px">' + esc(m.warning) + ' <button class="btn sm" style="margin-left:8px" onclick="document.getElementById(\'planFull\').click()">Reintentar</button></div>';
-      if ((j.paradas || []).some((s) => s.num != null)) h += '<div class="banner ok" style="margin-bottom:10px">Ruta lista · <a href="index.html#ruta">Abrir ruta →</a></div>';
+      if ((j.paradas || []).some((s) => s.num != null)) h += '<div class="banner ok" style="margin-bottom:10px">Ruta lista · <a href="./#ruta">Abrir ruta →</a></div>';
     }
     $('#planBox').innerHTML = h;
   }
