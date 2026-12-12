@@ -408,6 +408,28 @@
     box.innerHTML = html || '<div class="card"><h3>' + (filter === 'pend' ? '¡Todo entregado! 🎉' : 'Nada que mostrar') + '</h3></div>';
   }
 
+  /* ---- mapa: trazado por calles (OSRM), por tramos de ≤90 puntos, con caché ---- */
+  const roadCache = {};
+  async function roadLine(pts) {
+    const key = pts.map((p) => p[0].toFixed(5) + ',' + p[1].toFixed(5)).join(';');
+    if (roadCache[key]) return roadCache[key];
+    const base = ((store.state.cfg && store.state.cfg.osrm) || 'https://router.project-osrm.org').replace(/\/$/, '');
+    const out = [];
+    try {
+      for (let i = 0; i < pts.length - 1; i += 89) {
+        const seg = pts.slice(i, i + 90);
+        const url = base + '/route/v1/driving/' + seg.map((p) => p[1] + ',' + p[0]).join(';') + '?overview=full&geometries=geojson&continue_straight=false';
+        const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 15000);
+        const r = await fetch(url, { signal: ctl.signal }); clearTimeout(to);
+        const jj = await r.json();
+        if (!jj.routes || !jj.routes[0]) return null;
+        jj.routes[0].geometry.coordinates.forEach((c) => out.push([c[1], c[0]]));
+      }
+    } catch (e) { return null; }
+    roadCache[key] = out;
+    return out;
+  }
+
   /* ---- mapa ---- */
   function renderMap() {
     if (!window.L) { util.toast('Cargando mapa…'); setTimeout(renderMap, 600); return; }
@@ -428,7 +450,15 @@
         '<br><a href="' + util.mapsUrl(s.lat, s.lng) + '" target="_blank" rel="noopener">Navegar (Google Maps)</a>');
       pts.push([s.lat, s.lng]);
     });
-    if (pts.length > 1) L.polyline(pts, { color: '#635bff', weight: 3, opacity: .55, dashArray: '6 6' }).addTo(mapLayer);
+    if (pts.length > 1) {
+      const straight = L.polyline(pts, { color: '#635bff', weight: 2, opacity: .35, dashArray: '6 6' }).addTo(mapLayer);
+      const layer = mapLayer;
+      roadLine(pts).then((road) => {
+        if (!road || layer !== mapLayer) return;
+        straight.remove();
+        L.polyline(road, { color: '#635bff', weight: 4, opacity: .75 }).addTo(layer);
+      });
+    }
     if (pts.length) map.fitBounds(pts, { padding: [24, 24] });
     setTimeout(() => map.invalidateSize(), 150);
   }
