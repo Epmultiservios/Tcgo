@@ -34,4 +34,9 @@ eq(P.shouldProcess(st,5,sig).ok,false,'descarta borroso'); eq(P.shouldProcess(st
   if (!ok) fail++;
 })();
 
+{ const acc={}; ['Asignado 0 Para hacer 0 Completado 0 Fallar 111','Mark Fail 111 Incidencias 0','Fallar 111','Fallar 11','Mark Fail 111'].forEach(t=>P.scanCounts(t,acc));
+  eq(P.expectedFrom(acc),111,'contador esperado 111 (voto por mayoría, ignora lecturas sueltas)');
+  eq(P.expectedFrom(P.scanCounts('Para hacer 147 Completado 0',P.scanCounts('Para hacer 147',{}))),147,'Para hacer 147');
+  eq(P.expectedFrom(P.scanCounts('Fallar 7',{})),null,'una sola lectura no basta'); }
+
 console.log(fail?fail+' FALLOS':'TODO OK'); process.exit(fail?1:0);

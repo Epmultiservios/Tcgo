@@ -372,6 +372,26 @@
     });
   }
 
+  /** Contadores que muestra la app de Cainiao ("Para hacer 147", "Fallar 111", "Mark Fail 111"): total esperado. */
+  const COUNT_RE = /(para\s*hacer|fallar|mark\s*fail|pendientes?)\s*[:·]?\s*(\d{1,4})(?!\d)/gi;
+  function scanCounts(text, acc) {
+    let m; COUNT_RE.lastIndex = 0;
+    while ((m = COUNT_RE.exec(text || ''))) {
+      const k = m[1].toLowerCase().replace(/\s+/g, ''), v = +m[2];
+      if (v > 0) { acc[k] = acc[k] || {}; acc[k][v] = (acc[k][v] || 0) + 1; }
+    }
+    return acc;
+  }
+  /** Valor más repetido de cada contador (descarta lecturas sueltas erróneas) y mayor de ellos. */
+  function expectedFrom(acc) {
+    let best = null;
+    Object.keys(acc).forEach((k) => {
+      const e = Object.entries(acc[k]).sort((a, b) => b[1] - a[1])[0];
+      if (e && e[1] >= 2 && (best == null || +e[0] > best)) best = +e[0];
+    });
+    return best;
+  }
+
   async function fromVideo(file, o) {
     o = o || {};
     const step = (o.intervalMs || 300) / 1000;
@@ -380,7 +400,8 @@
     v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
     const found = new Map();
     const pending = new Set();
-    const stats = { frames: 0, blurry: 0, repeated: 0, ocr: 0 };
+    const counts = {};
+    const stats = { frames: 0, blurry: 0, repeated: 0, ocr: 0, expected: null };
     try {
       await once(v, 'loadedmetadata', 15000);
       if (!isFinite(v.duration) || !v.videoWidth) throw new Error('Vídeo no legible');
@@ -404,7 +425,7 @@
         else {
           const full = document.createElement('canvas'); full.width = W; full.height = H;
           full.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, 0, W, H);
-          const job = ocrCanvas(full).then((text) => { stats.ocr++; merge(parseText(text), found); }).catch(() => {}).then(() => { pending.delete(job); });
+          const job = ocrCanvas(full).then((text) => { stats.ocr++; scanCounts(text, counts); merge(parseText(text), found); }).catch(() => {}).then(() => { pending.delete(job); });
           pending.add(job);
           if (pending.size >= pool.size + 1) await Promise.race(pending);   // mientras se leen unos fotogramas, se sigue avanzando en el vídeo
         }
@@ -413,6 +434,7 @@
       }
     } finally { URL.revokeObjectURL(url); }
     await Promise.all(Array.from(pending));
+    stats.expected = expectedFrom(counts);
     return { list: Array.from(found.values()), stats };
   }
 
@@ -491,6 +513,6 @@
 
   TcGo.ingesta = {
     parseText, fromJson, fromRows, fromFiles, fromVideo, fromImage, fromPdf, fromSpreadsheet, parseCsvText, mapColumns, merge,
-    laplacianVariance, signature, sigDiff, shouldProcess, preprocess,
+    scanCounts, expectedFrom, laplacianVariance, signature, sigDiff, shouldProcess, preprocess,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

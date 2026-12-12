@@ -38,6 +38,7 @@
 
   <div class="card" id="previewCard" hidden>
     <div class="row sp"><h2>Vista previa</h2><span class="chip pri" id="pvCount"></span></div>
+    <div id="countWarn" class="banner" hidden style="margin:8px 0"></div>
     <div class="muted small" style="margin:4px 0 8px">Corrige lo que haga falta antes de importar. El CP se deduce del waybill (5 primeros dígitos).</div>
     <div class="scroll-x"><table class="t" id="pvTable"></table></div>
     <button class="btn pri block xl" style="margin-top:12px" id="doImport">Importar a la jornada</button>
@@ -148,8 +149,20 @@
     preview = Array.from(map.values());
     if (r.report.errors.length) util.toast(r.report.errors[0], 'bad');
     util.toast(r.list.length + ' paquetes detectados' + (r.report.video ? ' · ' + r.report.video.blurry + ' fotogramas borrosos descartados' : ''), r.list.length ? 'ok' : 'bad');
+    countCheck(r);
     renderPreview();
   };
+
+  /** Compara lo leído con el contador que muestra Cainiao (p. ej. «Fallar 111») para avisar si faltan paquetes. */
+  function countCheck(r) {
+    const el = $('#countWarn'), exp = r.report.video && r.report.video.expected, got = r.list.length;
+    if (!exp) { el.hidden = true; return; }
+    el.hidden = false;
+    if (got >= exp) { el.className = 'banner ok'; el.textContent = 'Coincide con el contador de Cainiao: ' + exp + ' paquetes (leídos ' + got + ').'; return; }
+    el.className = 'banner warn';
+    el.textContent = 'Cainiao indica ' + exp + ' paquetes y se han leído ' + got + ' (faltan ' + (exp - got) + '). ' +
+      (got < exp * 0.5 ? 'Parece que el vídeo no recorre toda la lista: graba de nuevo desplazando despacio hasta el final.' : 'Revisa la vista previa o graba otra vez más despacio y cárgalo también: se unen sin duplicar.');
+  }
 
   $('#doImport').onclick = async () => {
     let added = 0, updated = 0;
