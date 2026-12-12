@@ -32,7 +32,7 @@
       <label class="btn" style="cursor:pointer">📁 Archivos<input type="file" id="file" multiple hidden accept="video/*,.mp4,.mov,.webm,image/*,.pdf,.xlsx,.xls,.csv,.tsv,.json,.txt"></label>
       <button class="btn bad" id="reload">🗑 Limpiar ruta y volver a cargar</button>
     </div>
-    <div class="tiny muted" style="margin-top:8px">Vídeo de pantalla con scroll rápido (.mp4 .mov .webm), capturas, Excel, CSV, PDF, JSON o texto. Se muestrea cada 300 ms, se descartan fotogramas borrosos y se deduplica por waybill. Columnas reconocidas: Tracking, Dirección, CP, Municipio, Destinatario, Teléfono, Peso.</div>
+    <div class="tiny muted" style="margin-top:8px">Vídeo de pantalla con scroll rápido (.mp4 .mov .webm), capturas, Excel, CSV, PDF, JSON o texto. Se lee un fotograma cada vez que la lista se desplaza ~30 %, se descartan los borrosos y se deduplica por waybill. Columnas reconocidas: Tracking, Dirección, CP, Municipio, Destinatario, Teléfono, Peso.</div>
     <div id="fileBox" style="margin-top:10px" hidden><div class="banner info"><span id="fileMsg"></span><div class="progress" style="margin-top:8px"><i id="fileBar"></i></div><button class="btn sm" id="fileCancel" style="margin-top:8px">Cancelar</button></div></div>
   </div>
 
@@ -160,7 +160,13 @@
     el.hidden = false;
     if (got >= exp) { el.className = 'banner ok'; el.textContent = 'Coincide con el contador de Cainiao: ' + exp + ' paquetes (leídos ' + got + ').'; return; }
     el.className = 'banner warn';
+    const lo = r.report.video.lotes;
+    if (lo && lo.tarjetas && Math.abs((exp - got) - lo.paquetes) <= 3) {
+      el.textContent = 'Cainiao indica ' + exp + ' paquetes y se han leído ' + got + '. Los ' + (exp - got) + ' que faltan están en ' + lo.tarjetas + ' tarjetas «Entregado en lote» (' + lo.paquetes + ' paquetes): la lista no muestra sus códigos. Escanéalos con la cámara y se añaden a la ruta.';
+      return;
+    }
     el.textContent = 'Cainiao indica ' + exp + ' paquetes y se han leído ' + got + ' (faltan ' + (exp - got) + '). ' +
+      (lo && lo.tarjetas ? 'Hay ' + lo.tarjetas + ' tarjetas «Entregado en lote» (' + lo.paquetes + ' paquetes) sin código visible. ' : '') +
       (got < exp * 0.5 ? 'Parece que el vídeo no recorre toda la lista: graba de nuevo desplazando despacio hasta el final.' : 'Revisa la vista previa o graba otra vez más despacio y cárgalo también: se unen sin duplicar.');
   }
 
