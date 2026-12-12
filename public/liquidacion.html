@@ -173,17 +173,17 @@
       (c.days.map((d) => '<tr><td>' + esc(d.fecha) + '</td><td class="r mono">' + d.entregas + '<div class="tiny muted">' + util.eur(d.principal) + '</div></td><td class="r mono">' + d.adicionales + '<div class="tiny muted">' + util.eur(d.adicional) + '</div></td><td class="r mono">' + util.eur(d.suplementos) + '</td><td class="r mono"><b>' + util.eur(d.total) + '</b></td></tr>').join('') ||
         '<tr><td colspan="5" class="muted">Sin jornadas en el rango.</td></tr>');
     $('#detT').innerHTML = '<tr><th>Fecha</th><th>Entrega' + (c.repMode ? ' · repartidor' : '') + '</th><th class="r">Paq.</th><th class="r">Princ.</th><th class="r">Adic.</th><th class="r">Sup.</th><th class="r">Total</th></tr>' +
-      (has ? c.rows.map((r) => '<tr><td>' + esc(r.fecha) + '</td><td><b>' + esc(r.dest || '—') + '</b><div class="tiny muted">' + esc(r.addr) + (c.repMode ? ' · ' + esc(nameOf(r.rep)) : '') + '</div></td><td class="r mono">' + r.n + '</td><td class="r mono">' + util.eur(r.principal) + '</td><td class="r mono">' + util.eur(r.adicional) + '</td><td class="r mono">' + util.eur(r.suplementos) + '</td><td class="r mono"><b>' + util.eur(r.total) + '</b></td></tr>').join('') :
+      (has ? c.rows.map((r) => '<tr><td>' + esc(r.fecha) + (r.ruta ? '<div class="tiny muted">' + esc(r.ruta) + '</div>' : '') + '</td><td><b>' + esc(r.dest || '—') + '</b><div class="tiny muted">' + esc(r.addr) + (c.repMode ? ' · ' + esc(nameOf(r.rep)) : '') + '</div></td><td class="r mono">' + r.n + '</td><td class="r mono">' + util.eur(r.principal) + '</td><td class="r mono">' + util.eur(r.adicional) + '</td><td class="r mono">' + util.eur(r.suplementos) + '</td><td class="r mono"><b>' + util.eur(r.total) + '</b></td></tr>').join('') :
         '<tr><td colspan="7" class="muted">Sólo se facturan entregas marcadas como “Entregado”.</td></tr>');
   }
 
   function csvText(c) {
     const q = (s) => '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"';
     const n = (x) => String(Math.round((x || 0) * 100) / 100).replace('.', ',');
-    const head = [].concat(c.repMode ? ['Repartidor'] : [], ['Fecha', 'Destinatario', 'Dirección', 'Paquetes', 'Adicionales', 'Principal', 'Adicional', 'Suplementos', 'Total', 'Códigos']);
+    const head = [].concat(c.repMode ? ['Repartidor'] : [], ['Fecha', 'Ruta', 'Destinatario', 'Dirección', 'Paquetes', 'Adicionales', 'Principal', 'Adicional', 'Suplementos', 'Total', 'Códigos']);
     const lines = [head.join(';')];
-    c.rows.forEach((r) => lines.push([].concat(c.repMode ? [q(nameOf(r.rep))] : [], [r.fecha, q(r.dest), q(r.addr), r.n, r.nAdic, n(r.principal), n(r.adicional), n(r.suplementos), n(r.total), q(r.codigos.join(' '))]).join(';')));
-    lines.push([].concat(c.repMode ? [''] : [], ['TOTAL', '', '', c.totals.paquetes, c.totals.adicionales, n(c.totals.principal), n(c.totals.adicional), n(c.totals.suplementos), n(c.totals.total), '']).join(';'));
+    c.rows.forEach((r) => lines.push([].concat(c.repMode ? [q(nameOf(r.rep))] : [], [r.fecha, q(r.ruta), q(r.dest), q(r.addr), r.n, r.nAdic, n(r.principal), n(r.adicional), n(r.suplementos), n(r.total), q(r.codigos.join(' '))]).join(';')));
+    lines.push([].concat(c.repMode ? [''] : [], ['TOTAL', '', '', '', c.totals.paquetes, c.totals.adicionales, n(c.totals.principal), n(c.totals.adicional), n(c.totals.suplementos), n(c.totals.total), '']).join(';'));
     return '﻿' + lines.join('\r\n'); // BOM para Excel en español
   }
   function exportCsv(c) {

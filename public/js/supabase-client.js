@@ -252,7 +252,7 @@
       M.assignKeys(j);
       const rows = { tcgo_jornadas: [], tcgo_paradas: [], tcgo_entregas: [], tcgo_paquetes: [] };
       const mine = j.mine && this.uid;                    // repartidor: sólo sube lo suyo y no toca la cabecera de la jornada
-      if (!j.mine) rows.tcgo_jornadas.push({ id: j.id, flota_id: j.flota_id, fecha: j.fecha, tarifa: j.tarifa || {}, route_meta: j.routeMeta || {} });
+      if (!j.mine) rows.tcgo_jornadas.push({ id: j.id, flota_id: j.flota_id, fecha: j.fecha, tarifa: j.tarifa || {}, route_meta: Object.assign({}, j.routeMeta || {}, j.nombre ? { nombre: j.nombre } : {}) });
       const repKey = {}, repStop = {};
       (j.paquetes || []).forEach((p) => { const r = M.repOf(j, p); if (r) { if (p.entregaKey && !repKey[p.entregaKey]) repKey[p.entregaKey] = r; if (p.stopKey && !repStop[p.stopKey]) repStop[p.stopKey] = r; } });
       const stopByKey = {};
@@ -342,7 +342,7 @@
       if (P.error) throw P.error;
       if (E.error) throw E.error;
       return J.data.map((r) => {
-        const j = { id: r.id, fecha: r.fecha, flota_id: r.flota_id, tarifa: r.tarifa, paquetes: [], paradas: [], entregas: {}, remote: true };
+        const j = { id: r.id, fecha: r.fecha, flota_id: r.flota_id, tarifa: r.tarifa, nombre: (r.route_meta || {}).nombre || '', paquetes: [], paradas: [], entregas: {}, remote: true };
         (E.data || []).filter((e) => e.jornada_id === r.id).forEach((e) => { j.entregas[e.entrega_key] = { id: e.id, estado: e.estado, at: e.estado_at }; });
         (P.data || []).filter((p) => p.jornada_id === r.id).forEach((p) => {
           j.paquetes.push({
@@ -396,7 +396,7 @@
       (J.data || []).forEach((r) => {
         let j = st.jornadas[r.id];
         if (!j) j = st.jornadas[r.id] = { id: r.id, paquetes: [], paradas: [], entregas: {}, routeMeta: {} };
-        j.mine = true; j.fecha = r.fecha; j.flota_id = r.flota_id; j.tarifa = r.tarifa || j.tarifa; j.routeMeta = r.route_meta || j.routeMeta || {};
+        j.mine = true; j.nombre = (r.route_meta || {}).nombre || j.nombre || ''; j.fecha = r.fecha; j.flota_id = r.flota_id; j.tarifa = r.tarifa || j.tarifa; j.routeMeta = r.route_meta || j.routeMeta || {};
         const have = {}; j.paquetes.forEach((p) => { have[p.id] = p; });
         (P.data || []).filter((p) => p.jornada_id === r.id).forEach((p) => {
           const o = have[p.id] || {}; const n = {
