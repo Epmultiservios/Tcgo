@@ -89,7 +89,7 @@
         this.rol = m ? m.rol : null;
         try { localStorage.setItem(ENV.k('rol'), this.rol || ''); } catch (e) { /* noop */ }
         this.empresa = m ? { id: m.empresa_id, nombre: m.tcgo_empresas && m.tcgo_empresas.nombre } : null;
-        if (this.rol === 'repartidor') this.ready = true, await this.pullFlotas();
+        if (this.rol === 'repartidor') { this.ready = true; await this.pullFlotas(); await this.pullMiRuta(); }
         return this.empresa;
       } catch (e) { this.lastError = e.message || String(e); return undefined; }
     },
@@ -242,11 +242,15 @@
       const M = TcGo.model;
       M.assignKeys(j);
       const rows = { tcgo_jornadas: [], tcgo_paradas: [], tcgo_entregas: [], tcgo_paquetes: [] };
-      rows.tcgo_jornadas.push({ id: j.id, flota_id: j.flota_id, fecha: j.fecha, tarifa: j.tarifa || {}, route_meta: j.routeMeta || {} });
+      const mine = j.mine && this.uid;                    // repartidor: sólo sube lo suyo y no toca la cabecera de la jornada
+      if (!j.mine) rows.tcgo_jornadas.push({ id: j.id, flota_id: j.flota_id, fecha: j.fecha, tarifa: j.tarifa || {}, route_meta: j.routeMeta || {} });
+      const repKey = {}, repStop = {};
+      (j.paquetes || []).forEach((p) => { const r = M.repOf(j, p); if (r) { if (p.entregaKey && !repKey[p.entregaKey]) repKey[p.entregaKey] = r; if (p.stopKey && !repStop[p.stopKey]) repStop[p.stopKey] = r; } });
       const stopByKey = {};
       (j.paradas || []).forEach((s) => {
         stopByKey[s.key] = s;
-        rows.tcgo_paradas.push({
+        if (mine && repStop[s.key] !== this.uid) return;
+        rows.tcgo_paradas.push({ repartidor_id: repStop[s.key] || null,
           id: s.id, jornada_id: j.id, num: s.num, saca: s.saca, orden: s.order, direccion: s.addr, direccion_norm: s.key,
           cp: s.cp, lat: s.lat, lng: s.lng, geo_conf: s.conf,
         });
@@ -255,7 +259,8 @@
       (j.paradas || []).forEach((s) => {
         M.deliveries(j, s.key).forEach((d) => {
           seenE[d.key] = true;
-          rows.tcgo_entregas.push({
+          if (mine && repKey[d.key] !== this.uid) return;
+          rows.tcgo_entregas.push({ repartidor_id: repKey[d.key] || null,
             id: d.ent.id, jornada_id: j.id, parada_id: s.id, entrega_key: d.key, letra: d.letter, destinatario: d.dest || null,
             telefono: d.phone || null, estado: d.ent.estado, estado_at: d.ent.at || null, nota: d.ent.nota || null,
           });
@@ -264,7 +269,8 @@
       (j.paquetes || []).forEach((p) => {
         const s = p.stopKey && stopByKey[p.stopKey];
         const e = p.entregaKey && j.entregas && j.entregas[p.entregaKey];
-        rows.tcgo_paquetes.push({
+        if (mine && M.repOf(j, p) !== this.uid) return;
+        rows.tcgo_paquetes.push({ repartidor_id: M.repOf(j, p) || null,
           id: p.id, jornada_id: j.id, parada_id: s ? s.id : null, entrega_id: e && seenE[p.entregaKey] ? e.id : null,
           entrega_key: p.entregaKey || null, codigo: p.codigo, cp: p.cp || null, direccion: p.addr || null,
           destinatario: p.dest || null, telefono: p.tel || null, peso_kg: p.peso_kg == null || p.peso_kg === '' ? null : +p.peso_kg,
@@ -332,11 +338,79 @@
         (P.data || []).filter((p) => p.jornada_id === r.id).forEach((p) => {
           j.paquetes.push({
             id: p.id, codigo: p.codigo, cp: p.cp, addr: p.direccion || '', dest: p.destinatario || '', tel: p.telefono || '',
-            peso_kg: p.peso_kg, bulto: p.bulto, entregaKey: p.entrega_key, scanned: p.escaneado,
+            peso_kg: p.peso_kg, bulto: p.bulto, entregaKey: p.entrega_key, scanned: p.escaneado, repartidor: p.repartidor_id || null,
           });
         });
         return j;
       });
+    },
+  });
+
+  /* ---------- repartidores: tarifas propias y «mi ruta» ---------- */
+  Object.assign(db, {
+    async myId() {
+      if (this.uid) return this.uid;
+      const sb = await this.client(); const { data } = await sb.auth.getUser();
+      return (this.uid = data && data.user ? data.user.id : null);
+    },
+    /** {user_id: {tarifa_principal,...}} de la empresa (admin: todos; repartidor: la suya). */
+    async tarifasRep() {
+      if (!(await this.init())) return {};
+      const { data, error } = await this.sb.from('tcgo_repartidor_tarifas').select('*');
+      if (error) { this.lastError = error.message; return {}; }
+      const o = {}; (data || []).forEach((r) => { o[r.user_id] = r; }); return o;
+    },
+    async guardarTarifaRep(userId, t) {
+      if (!this.empresa || !(await this.init())) return false;
+      const row = { empresa_id: this.empresa.id, user_id: userId, tarifa_principal: +t.tarifa_principal || 0, tarifa_adicional: +t.tarifa_adicional || 0,
+        umbral_kg: +t.umbral_kg || 5, supl_pesado: +t.supl_pesado || 0, supl_extra_kg: +t.supl_extra_kg || 0, updated_at: new Date().toISOString() };
+      const { error } = await this.sb.from('tcgo_repartidor_tarifas').upsert(row, { onConflict: 'empresa_id,user_id' });
+      if (error) { this.lastError = error.message; return false; }
+      return true;
+    },
+    /** Repartidor: baja SU parte de la ruta (sacas/paquetes/paradas asignadas) y la deja como jornada local. */
+    async pullMiRuta() {
+      if (this.rol !== 'repartidor' || !(await this.init())) return 0;
+      const me = await this.myId(); if (!me) return 0;
+      const sb = this.sb, st = TcGo.store.state;
+      const [P, A, E] = await Promise.all([
+        sb.from('tcgo_paquetes').select('*').eq('repartidor_id', me).limit(5000),
+        sb.from('tcgo_paradas').select('*').eq('repartidor_id', me).limit(5000),
+        sb.from('tcgo_entregas').select('*').eq('repartidor_id', me).limit(5000),
+      ]);
+      if (P.error || A.error || E.error) { this.lastError = (P.error || A.error || E.error).message; return 0; }
+      const ids = Array.from(new Set((P.data || []).map((x) => x.jornada_id).concat((A.data || []).map((x) => x.jornada_id))));
+      if (!ids.length) return 0;
+      const J = await sb.from('tcgo_jornadas').select('*').in('id', ids);
+      if (J.error) { this.lastError = J.error.message; return 0; }
+      let last = null;
+      (J.data || []).forEach((r) => {
+        let j = st.jornadas[r.id];
+        if (!j) j = st.jornadas[r.id] = { id: r.id, paquetes: [], paradas: [], entregas: {}, routeMeta: {} };
+        j.mine = true; j.fecha = r.fecha; j.flota_id = r.flota_id; j.tarifa = r.tarifa || j.tarifa; j.routeMeta = r.route_meta || j.routeMeta || {};
+        const have = {}; j.paquetes.forEach((p) => { have[p.id] = p; });
+        (P.data || []).filter((p) => p.jornada_id === r.id).forEach((p) => {
+          const o = have[p.id] || {}; const n = {
+            id: p.id, codigo: p.codigo, cp: p.cp, addr: p.direccion || '', dest: p.destinatario || '', tel: p.telefono || '', peso_kg: p.peso_kg,
+            bulto: p.bulto, scanned: o.scanned || !!p.escaneado, scannedAt: o.scannedAt || p.escaneado_at, repartidor: me, entregaKey: p.entrega_key,
+            labelAtScan: o.labelAtScan || (p.etiqueta_saca ? { saca: p.etiqueta_saca, parada: p.etiqueta_parada } : null), placeholder: /^LOTE-/.test(p.codigo),
+          };
+          if (have[p.id]) Object.assign(have[p.id], n); else j.paquetes.push(n);
+        });
+        const hs = {}; j.paradas.forEach((s2) => { hs[s2.id] = s2; });
+        (A.data || []).filter((a) => a.jornada_id === r.id).forEach((a) => {
+          const n = { id: a.id, key: a.direccion_norm, num: a.num, saca: a.saca, order: a.orden, addr: a.direccion, cp: a.cp, lat: a.lat, lng: a.lng, conf: a.geo_conf };
+          if (hs[a.id]) Object.assign(hs[a.id], n); else j.paradas.push(n);
+        });
+        (E.data || []).filter((e) => e.jornada_id === r.id).forEach((e) => {
+          const l = j.entregas[e.entrega_key];
+          if (!l || (l.estado === 'pendiente' && e.estado !== 'pendiente')) j.entregas[e.entrega_key] = { id: e.id, estado: e.estado, at: e.estado_at, nota: e.nota };
+        });
+        if (!last || r.fecha >= last.fecha) last = j;
+      });
+      if (last) st.jornadaActiva = last.id;
+      TcGo.store.save();
+      return (P.data || []).length;
     },
   });
 

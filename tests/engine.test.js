@@ -68,4 +68,23 @@ console.log('coste solver',Math.round(cost(ord)),'| lista',Math.round(cost(alpha
 if(!(cost(ord)<cost(alpha)*0.35)){fail++;console.log('FAIL solver no mejora lo suficiente');} else console.log('ok   solver mejora >65% vs orden arbitrario');
 // determinismo
 eq(T.route.solve(Tm,nodes,122),ord,'determinista');
+// --- repartidores: asignación por saca y pago por entrega con tarifa propia
+{
+  const M=T.model;
+  const j={id:'j',fecha:'2026-12-12',paquetes:[],paradas:[
+    {id:'s1',key:'a',num:1,saca:1,order:0,addr:'A'},{id:'s2',key:'b',num:2,saca:2,order:1,addr:'B'}],entregas:{}};
+  const mk=(id,stop,ent,kg)=>({id,codigo:'4641000000'+id,addr:stop,dest:ent,stopKey:stop==='A'?'a':'b',entregaKey:ent,peso_kg:kg,bulto:'normal'});
+  j.paquetes=[mk('1','A','x',1),mk('2','A','x',1),mk('3','B','y',8)];
+  j.entregas.x={id:'e1',estado:'entregado'}; j.entregas.y={id:'e2',estado:'entregado'};
+  j.asign={1:'rep1',2:'rep2'};
+  eq(j.paquetes.map(p=>M.repOf(j,p)),['rep1','rep1','rep2'],'repOf por saca');
+  j.paquetes[2].repartidor='rep1'; eq(M.repOf(j,j.paquetes[2]),'rep1','repOf: la asignación por paquete manda');
+  j.paquetes[2].repartidor=null;
+  const t={tarifa_principal:2,tarifa_adicional:1,umbral_kg:5,supl_pesado:1.5,supl_extra_kg:0};
+  const a=T.billing.compute(j,t,'rep1'), b=T.billing.compute(j,t,'rep2');
+  eq([a.totals.entregas,a.totals.paquetes,a.totals.total],[1,2,3],'rep1: 1 entrega, 2 paquetes = 2+1');
+  eq([b.totals.entregas,b.totals.total],[1,3.5],'rep2: principal + suplemento pesado');
+  j.entregas.y.estado='pendiente'; eq(T.billing.compute(j,t,'rep2').totals.total,0,'sin entregar no se paga');
+  eq(M.repCounts(j),{rep1:2,rep2:1},'repCounts');
+}
 console.log(fail?('\n'+fail+' FALLOS'):'\nTODO OK'); process.exit(fail?1:0);

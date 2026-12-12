@@ -171,11 +171,12 @@
      *  - suplemento por bulto pesado/voluminoso (marcado o peso > umbral) + opcional € por kg extra
      * Sólo cuentan las entregas en estado 'entregado'.
      */
-    compute(j, tarifa) {
+    compute(j, tarifa, repId) {
       const t = tarifa || store.tarifa(j);
       const groups = {};
       (j.paquetes || []).forEach((p) => {
         if (!p.entregaKey) return;
+        if (repId && (TcGo.model.repOf ? TcGo.model.repOf(j, p) : p.repartidor) !== repId) return;   // sólo lo de ese repartidor
         (groups[p.entregaKey] = groups[p.entregaKey] || []).push(p);
       });
       const out = [];
