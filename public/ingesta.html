@@ -30,8 +30,9 @@
     <div class="btns" style="margin-top:10px">
       <button class="btn pri" id="parse">Analizar texto</button>
       <label class="btn" style="cursor:pointer">📁 Archivos<input type="file" id="file" multiple hidden accept="video/*,.mp4,.mov,.webm,image/*,.pdf,.xlsx,.xls,.csv,.tsv,.json,.txt"></label>
+      <button class="btn bad" id="reload">🗑 Limpiar ruta y volver a cargar</button>
     </div>
-    <div class="tiny muted" style="margin-top:8px">Vídeo de pantalla con scroll rápido (.mp4 .mov .webm), capturas, Excel, CSV, PDF, JSON o texto. Se muestrea cada 240 ms, se descartan fotogramas borrosos y se deduplica por waybill. Columnas reconocidas: Tracking, Dirección, CP, Municipio, Destinatario, Teléfono, Peso.</div>
+    <div class="tiny muted" style="margin-top:8px">Vídeo de pantalla con scroll rápido (.mp4 .mov .webm), capturas, Excel, CSV, PDF, JSON o texto. Se muestrea cada 300 ms, se descartan fotogramas borrosos y se deduplica por waybill. Columnas reconocidas: Tracking, Dirección, CP, Municipio, Destinatario, Teléfono, Peso.</div>
     <div id="fileBox" style="margin-top:10px" hidden><div class="banner info"><span id="fileMsg"></span><div class="progress" style="margin-top:8px"><i id="fileBar"></i></div><button class="btn sm" id="fileCancel" style="margin-top:8px">Cancelar</button></div></div>
   </div>
 
@@ -267,9 +268,24 @@
   };
   $('#newJ').onclick = () => { j = store.newJornada(); renderAll(); util.toast('Jornada nueva creada', 'ok'); };
   $('#exp').onclick = () => util.download('tcgo-jornada-' + j.fecha + '.json', JSON.stringify({ paquetes: j.paquetes.map((p) => ({ codigo: p.codigo, addr: p.addr, dest: p.dest, tel: p.tel, peso_kg: p.peso_kg })) }, null, 1), 'application/json');
+  /** Borra lo cargado (local y en el servidor) y deja la pantalla lista para cargar otra vez. */
+  function limpiarRuta() {
+    if (ac) ac.abort();
+    j.paquetes = []; j.paradas = []; j.entregas = {}; j.routeMeta = {};
+    preview = []; $('#paste').value = ''; $('#fileBox').hidden = true;
+    if (TcGo.db && TcGo.db.limpiarJornada) TcGo.db.limpiarJornada(j.id);
+    store.save(); renderAll();
+  }
   $('#clear').onclick = () => {
     if (!confirm('¿Vaciar paquetes, paradas y estados de esta jornada?')) return;
-    j.paquetes = []; j.paradas = []; j.entregas = {}; j.routeMeta = {}; store.save(); renderAll();
+    limpiarRuta();
+  };
+  $('#reload').onclick = () => {
+    const n = j.paquetes.length;
+    if (!confirm(n ? 'Se borrarán ' + n + (n === 1 ? ' paquete' : ' paquetes') + ', la ruta y los estados de esta jornada (también en el servidor). ¿Limpiar y volver a cargar?' : '¿Limpiar la pantalla y volver a cargar?')) return;
+    limpiarRuta();
+    util.toast('Ruta eliminada. Elige el archivo o vídeo.', 'ok');
+    $('#file').click();   // abre el selector de archivos para cargar de nuevo
   };
 
   function renderAll() { renderHeader(); renderPlan(); renderNoAddr(); renderDud(); renderPreview(); }

@@ -258,15 +258,15 @@
   /* =====================================================
    *  OCR (Tesseract.js) + preprocesado
    * ===================================================== */
-  // Pool de workers: varios fotogramas se leen a la vez. Sólo inglés: en pruebas con el vídeo real da las mismas
-  // lecturas que spa+eng y tarda ~35 % menos (los códigos, teléfonos y nombres no dependen del modelo español).
+  // Pool de workers: varios fotogramas se leen a la vez. Idiomas: castellano + valenciano/catalán (en pruebas con el vídeo
+  // real lee igual que castellano+inglés; el inglés no hace falta porque los códigos y teléfonos son dígitos).
   let pool = null;
   const poolSize = () => Math.max(1, Math.min(3, ((root.navigator && root.navigator.hardwareConcurrency) || 2) - 1));
   async function getPool() {
     if (pool) return pool;
     if (!root.Tesseract) await loadScript(CDN.tesseract);
     const n = poolSize();
-    const ws = await Promise.all(Array.from({ length: n }, () => root.Tesseract.createWorker('eng')));
+    const ws = await Promise.all(Array.from({ length: n }, () => root.Tesseract.createWorker(['spa', 'cat'])));
     pool = { ws, free: ws.slice(), waiters: [], size: n };
     return pool;
   }
@@ -374,7 +374,7 @@
 
   async function fromVideo(file, o) {
     o = o || {};
-    const step = (o.intervalMs || 240) / 1000;
+    const step = (o.intervalMs || 300) / 1000;
     const url = URL.createObjectURL(file);
     const v = document.createElement('video');
     v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;

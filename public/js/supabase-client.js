@@ -13,6 +13,7 @@
   const ENV = (window.TCGO_ENV || { prefix: 'tcgo_prod_', schema: 'public', k: function (n) { return 'tcgo_prod_' + n; } });
   const LS_CFG = ENV.k('cfg');
   const LS_Q = ENV.k('sync_queue');
+  const LS_DEL = ENV.k('del_queue');
   // Proyecto Supabase de la Suite TC (URL y clave publicable: públicas por diseño; la seguridad la dan RLS + login)
   const DEFAULT_URL = 'https://ssmwajfrhjmztimzzsiz.supabase.co';
   const DEFAULT_KEY = 'sb_publishable_32onoH9geHepFgI-4iAq7A_NZmAGjau';
@@ -154,12 +155,38 @@
       return Object.keys(q).reduce((n, t) => n + Object.keys(q[t]).length, 0);
     },
 
+    /** Limpiar una jornada: descarta lo que estaba en cola y encola el borrado de sus paquetes/paradas/entregas en el servidor. */
+    limpiarJornada(jid) {
+      const q = readJson(LS_Q, {});
+      ['tcgo_paradas', 'tcgo_entregas', 'tcgo_paquetes'].forEach((t) => {
+        if (!q[t]) return;
+        Object.keys(q[t]).forEach((id) => { if (q[t][id].jornada_id === jid) delete q[t][id]; });
+        if (!Object.keys(q[t]).length) delete q[t];
+      });
+      try {
+        localStorage.setItem(LS_Q, JSON.stringify(q));
+        const d = readJson(LS_DEL, []);
+        if (d.indexOf(jid) < 0) d.push(jid);
+        localStorage.setItem(LS_DEL, JSON.stringify(d));
+      } catch (e) { /* lleno: se reintentará */ }
+      if (this.configured()) this.flush();
+    },
+    pendingDeletes() { return readJson(LS_DEL, []).length; },
+
     /** Vuelca la cola a Supabase (idempotente: upsert por id). */
     async flush() {
       if (this.busy || !this.configured() || !navigator.onLine) return false;
       this.busy = true;
       try {
         if (!(await this.init())) return false;
+        // Primero los borrados pendientes (limpiar ruta), para que no pisen lo que se suba después
+        for (const jid of readJson(LS_DEL, [])) {
+          for (const t of ['tcgo_paquetes', 'tcgo_entregas', 'tcgo_paradas']) {
+            const { error } = await this.sb.from(t).delete().eq('jornada_id', jid);
+            if (error) throw new Error(t + ': ' + error.message);
+          }
+          localStorage.setItem(LS_DEL, JSON.stringify(readJson(LS_DEL, []).filter((x) => x !== jid)));
+        }
         for (const table of ORDER) {
           const q = readJson(LS_Q, {});
           const bag = q[table];
@@ -192,7 +219,7 @@
 
     /** Estado para la píldora de cabecera. */
     statusInfo() {
-      const n = this.pending();
+      const n = this.pending() + this.pendingDeletes();
       if (!this.configured()) return { text: 'Local', cls: '' };
       if (!navigator.onLine) return { text: 'Sin red · ' + n + ' pend.', cls: 'warn' };
       if (this.needLogin) return { text: '🔒 Inicia sesión · ' + n + ' pend.', cls: 'warn' };
