@@ -65,7 +65,7 @@
     <div id="reporte"></div>
     <div id="planStatus"></div>
     <div id="nextStop"></div>
-    <div id="mapBox" hidden><div id="map"></div></div>
+    <div id="mapBox" hidden><div id="map"></div><div id="gmaps" class="card" style="margin-top:8px"></div></div>
     <div id="list" class="col" style="gap:12px"></div>
   </section>
 </main>
@@ -430,6 +430,24 @@
     return out;
   }
 
+  /* ---- exportar a Google Maps por tramos de 10 paradas (límite de Google) ---- */
+  function renderGmaps() {
+    const box = $('#gmaps'); if (!box) return;
+    const all = M.sortedStops(j).filter((s) => s.num != null);
+    const pend = all.filter((s) => pendingDeliveries(s).length);
+    const list = pend.length ? pend : all;
+    if (!list.length) { box.innerHTML = ''; return; }
+    const pt = (s) => (s.lat != null ? s.lat + ',' + s.lng : (s.addr || '') + (s.cp ? ', ' + s.cp : ''));
+    let html = '<h3>Abrir en Google Maps</h3><p class="muted" style="margin:0 0 8px">' + (pend.length ? 'Paradas pendientes' : 'Todas las paradas') + ', en tramos de 10 (límite de Google). Sale desde donde estés.</p><div style="display:flex;flex-wrap:wrap;gap:6px">';
+    for (let i = 0; i < list.length; i += 10) {
+      const t = list.slice(i, i + 10), dest = t[t.length - 1], way = t.slice(0, -1);
+      const url = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(pt(dest)) +
+        (way.length ? '&waypoints=' + encodeURIComponent(way.map(pt).join('|')) : '');
+      html += '<a class="btn sm" target="_blank" rel="noopener" href="' + url + '">🗺 ' + t[0].num + (t.length > 1 ? '–' + dest.num : '') + '</a>';
+    }
+    box.innerHTML = html + '</div>';
+  }
+
   /* ---- mapa ---- */
   function renderMap() {
     if (!window.L) { util.toast('Cargando mapa…'); setTimeout(renderMap, 600); return; }
@@ -459,6 +477,7 @@
         L.polyline(road, { color: '#635bff', weight: 4, opacity: .75 }).addTo(layer);
       });
     }
+    renderGmaps();
     if (pts.length) map.fitBounds(pts, { padding: [24, 24] });
     setTimeout(() => map.invalidateSize(), 150);
   }
