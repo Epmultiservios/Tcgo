@@ -86,6 +86,7 @@
     <div class="tiny muted">Añade repartidores por correo: deben tener ya una cuenta. Los repartidores usan las flotas y tarifas de la empresa; solo el administrador las cambia y liquida.</div>
     <div class="row" style="gap:8px" id="equipoAdd">
       <input id="eqEmail" type="email" class="grow" placeholder="correo del repartidor" autocapitalize="off">
+      <input id="eqPass" type="password" class="grow" placeholder="contraseña (mín. 8) si es cuenta nueva" autocomplete="new-password">
       <select id="eqRol"><option value="repartidor">Repartidor</option><option value="admin">Administrador</option></select>
       <button class="btn pri" id="eqBtn">Añadir</button>
     </div>
@@ -239,9 +240,11 @@
     const em = $('#eqEmail').value.trim(); if (!em) return;
     if (!TcGo.db.empresa) { $('#eqMsg').textContent = 'Inicia sesión primero (Conexión con Supabase) para gestionar tu equipo.'; return; }
     $('#eqMsg').textContent = 'Añadiendo…';
-    const r = await TcGo.db.anadirMiembro(em, $('#eqRol').value);
-    $('#eqMsg').textContent = r.ok ? 'Añadido: ' + em
-      : r.noAccount ? 'Ese correo aún no tiene cuenta. Créala en Supabase → Authentication → Users → Add user (correo + contraseña) y pulsa Añadir otra vez.'
+    const pw = $('#eqPass').value;
+    const r = pw ? await TcGo.db.crearRepartidor(em, pw, $('#eqRol').value) : await TcGo.db.anadirMiembro(em, $('#eqRol').value);
+    if (r.ok) $('#eqPass').value = '';
+    $('#eqMsg').textContent = r.ok ? (r.creada ? 'Cuenta creada y añadida: ' : 'Añadido: ') + em + (r.creada ? '. Dale el correo y la contraseña para que entre.' : '')
+      : r.noAccount ? 'Ese correo aún no tiene cuenta: escribe una contraseña (mín. 8) en el campo de al lado y pulsa Añadir para crearla.'
       : 'No se pudo añadir: ' + (r.error || 'error desconocido');
     if (r.ok) { $('#eqEmail').value = ''; equipo(); }
   };

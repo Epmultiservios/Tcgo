@@ -107,6 +107,15 @@
       if (error) { this.lastError = error.message; return { ok: false, error: error.message }; }
       return data ? { ok: true } : { ok: false, noAccount: true };
     },
+    /** Admin: crea la cuenta (correo + contraseña) y la añade a la empresa, vía función segura del servidor. */
+    async crearRepartidor(email, password, rol) {
+      const sb = await this.client(); this.lastError = '';
+      const { data, error } = await sb.functions.invoke('tcgo-crear-repartidor', { body: { email, password, rol: rol || 'repartidor', empresa: this.empresa && this.empresa.id, schema: ENV.schema } });
+      let msg = data && data.error;
+      if (error && !msg) { try { const b = await error.context.json(); msg = b && b.error; } catch (e) { /* noop */ } msg = msg || error.message; }
+      if (msg) { this.lastError = msg; return { ok: false, error: msg }; }
+      return { ok: true, creada: !!(data && data.creada) };
+    },
     /** Repartidor: usa las flotas/tarifas de su empresa (las define el admin). Las jornadas locales se reasignan a ellas. */
     async pullFlotas() {
       if (this.rol !== 'repartidor' || !(await this.init())) return false;
