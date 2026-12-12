@@ -645,6 +645,16 @@
       await TcGo.db.pullMiRuta(); j = store.jornada(); renderAll();
     } catch (e) { /* noop */ }
   }
+  async function autoTraer() {
+    try {
+      if (!TcGo.db.configured() || !(await TcGo.db.init())) return;
+      if (!TcGo.db.rol) await TcGo.db.membership();
+      if (TcGo.db.rol === 'repartidor' || (j.paquetes || []).length) return;
+      if (await TcGo.db.traerRutas(14)) { j = store.jornada(); M.assignKeys(j); renderAll(); if (TcGo.ui.refreshBar) TcGo.ui.refreshBar(); }
+    } catch (e) { /* noop */ }
+  }
+  setTimeout(autoTraer, 2500);
+  window.addEventListener('tcgo-login', autoTraer);
   window.addEventListener('tcgo-login', refreshMine);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshMine(); });
   setInterval(refreshMine, 60000); setTimeout(refreshMine, 1500);
@@ -678,7 +688,7 @@
     if (view === 'mapa' && !$('#v-ruta').hidden) renderMap(); else renderList();
   }
 
-  TcGo.ui.routeBar($('#routeBar'), () => { j = store.jornada(); M.assignKeys(j); res = null; renderAll(); if (typeof showAsgBtn === 'function') showAsgBtn(); $('#reporte').innerHTML = ''; $('#asign').innerHTML = ''; });
+  TcGo.ui.refreshBar = TcGo.ui.routeBar($('#routeBar'), () => { j = store.jornada(); M.assignKeys(j); res = null; renderAll(); if (typeof showAsgBtn === 'function') showAsgBtn(); $('#reporte').innerHTML = ''; $('#asign').innerHTML = ''; });
   window.addEventListener('beforeunload', () => { try { scanner && scanner.stop(); } catch (e) { /* noop */ } });
   route_();
 })();

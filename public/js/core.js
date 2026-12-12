@@ -236,6 +236,8 @@
       n.id = 'bnav';
       n.innerHTML = NAV.map((x) => '<a href="' + x[2] + '" data-nav="' + x[0] + '" class="' + (x[0] === active ? 'on' : '') + '">' + ICON[x[0]] + x[1] + '</a>').join('');
       document.body.appendChild(n);
+      const sp = document.getElementById('syncpill');
+      if (sp) { sp.style.cursor = 'pointer'; sp.onclick = () => { const d = TcGo.db; if (!d) return; alert('Estado de sincronización\n\n' + sp.textContent + '\n' + (d.lastError ? 'Error: ' + d.lastError : 'Sin errores') + '\nPendientes: ' + (d.pending() + d.pendingDeletes())); if (d.configured()) d.flush().then(() => this.refreshSync()); }; }
       this.refreshSync();
       setInterval(() => this.refreshSync(), 3000);
       window.addEventListener('online', () => this.refreshSync());
@@ -253,7 +255,7 @@
         const js = Object.values(st.jornadas).sort((a, b) => (b.fecha + (b.created || '')).localeCompare(a.fecha + (a.created || '')));
         el.innerHTML = '<div class="row" style="gap:8px"><select id="rbJ" class="grow">' +
           js.map((x) => '<option value="' + x.id + '"' + (x.id === j.id ? ' selected' : '') + '>' + esc(this.routeLabel(x)) + '</option>').join('') + '</select>' +
-          (ro ? '' : '<button class="btn sm pri" id="rbNew">+ Ruta</button>') + '</div>' +
+          (ro ? '' : '<button class="btn sm pri" id="rbNew">+ Ruta</button><button class="btn sm" id="rbPull" title="Traer rutas del servidor">☁</button>') + '</div>' +
           (ro ? '' : '<div class="row" style="gap:8px;margin-top:8px"><label class="f grow" style="margin:0">Flota de esta ruta<select id="rbF">' +
             st.flotas.map((f) => '<option value="' + f.id + '"' + (f.id === j.flota_id ? ' selected' : '') + '>' + esc(f.nombre) + '</option>').join('') + '</select></label>' +
             '<button class="btn sm" id="rbName" style="align-self:end">✎ Nombre</button><button class="btn sm bad" id="rbDel" style="align-self:end" aria-label="Borrar ruta">🗑</button></div>');
@@ -268,6 +270,11 @@
         $('#rbName').onclick = () => {
           const cur = store.jornada(), n = prompt('Nombre de la ruta (ej. «Sueca mañana»)', cur.nombre || '');
           if (n === null) return; cur.nombre = n.trim().slice(0, 60); store.save(); render(); onChange && onChange(cur);
+        };
+        $('#rbPull').onclick = async () => {
+          util.toast('Buscando rutas en el servidor…');
+          try { const n = await TcGo.db.traerRutas(30); render(); onChange && onChange(store.jornada()); util.toast(n ? n + ' ruta(s) traída(s) del servidor' : 'No hay rutas nuevas en el servidor', n ? 'ok' : ''); }
+          catch (e) { util.toast('No se pudo: ' + (e.message || e), 'bad'); }
         };
         $('#rbDel').onclick = () => {
           const cur = store.jornada(), n = (cur.paquetes || []).length;

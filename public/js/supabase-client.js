@@ -22,6 +22,7 @@
   // Orden de volcado respetando claves foráneas
   const ORDER = ['tcgo_flotas', 'tcgo_jornadas', 'tcgo_paradas', 'tcgo_entregas', 'tcgo_paquetes', 'tcgo_cortes', 'tcgo_geo_cache'];
   const PK = { tcgo_geo_cache: 'key' };
+  const NK = { tcgo_paradas: 'direccion_norm', tcgo_entregas: 'entrega_key', tcgo_paquetes: 'codigo' };   // claves únicas (jornada_id, …)
 
   const readJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
@@ -189,6 +190,18 @@
       try { localStorage.setItem(LS_Q, JSON.stringify(q)); const d = readJson(LS_DELJ, []); if (d.indexOf(jid) < 0) d.push(jid); localStorage.setItem(LS_DELJ, JSON.stringify(d)); } catch (e) { /* noop */ }
       this.limpiarJornada(jid);
     },
+    /** Quita del servidor las filas que chocan por clave natural con las locales pero tienen otro id. */
+    async reconcile(table, rows) {
+      const col = NK[table], by = {};
+      rows.forEach((r) => { (by[r.jornada_id] = by[r.jornada_id] || []).push(r); });
+      for (const jid of Object.keys(by)) {
+        const part = by[jid];
+        for (let i = 0; i < part.length; i += 80) {
+          const c = part.slice(i, i + 80);
+          await this.sb.from(table).delete().eq('jornada_id', jid).in(col, c.map((r) => r[col])).not('id', 'in', '(' + c.map((r) => r.id).join(',') + ')');
+        }
+      }
+    },
     pendingDeletes() { return readJson(LS_DEL, []).length; },
 
     /** Vuelca la cola a Supabase (idempotente: upsert por id). */
@@ -210,15 +223,21 @@
           }
           localStorage.setItem(LS_DEL, JSON.stringify(readJson(LS_DEL, []).filter((x) => x !== jid)));
         }
+        let firstErr = null;
         for (const table of ORDER) {
           const q = readJson(LS_Q, {});
           const bag = q[table];
           if (!bag) continue;
+          try {
           const pk = PK[table] || 'id';
           const rows = Object.values(bag);
           for (let i = 0; i < rows.length; i += 200) {
             const chunk = rows.slice(i, i + 200);
-            const { error } = await this.sb.from(table).upsert(chunk, { onConflict: pk });
+            let { error } = await this.sb.from(table).upsert(chunk, { onConflict: pk });
+            if (error && error.code === '23505' && NK[table]) {                // otra fila con la misma clave natural pero distinto id: se retira y se reintenta
+              await this.reconcile(table, chunk);
+              ({ error } = await this.sb.from(table).upsert(chunk, { onConflict: pk }));
+            }
             if (error) throw new Error(table + ': ' + error.message);
             // Quita de la cola sólo lo enviado si no cambió mientras tanto
             const cur = readJson(LS_Q, {});
@@ -228,7 +247,9 @@
             if (cur[table] && !Object.keys(cur[table]).length) delete cur[table];
             localStorage.setItem(LS_Q, JSON.stringify(cur));
           }
+          } catch (e) { firstErr = firstErr || e; }                         // se sigue con las demás tablas; el error queda visible
         }
+        if (firstErr) throw firstErr;
         this.lastError = null;
         this.lastOk = Date.now();
         return true;
@@ -365,6 +386,50 @@
         });
         return j;
       });
+    },
+  });
+
+  /* ---------- varios dispositivos: traer al ordenador lo que subió el móvil (y al revés) ---------- */
+  Object.assign(db, {
+    /** Trae del servidor las rutas recientes que no están en este dispositivo (o están vacías aquí). Devuelve cuántas importó. */
+    async traerRutas(dias) {
+      if (!(await this.init())) return 0;
+      const st = TcGo.store.state, sb = this.sb;
+      const desde = new Date(Date.now() - (dias || 30) * 864e5).toISOString().slice(0, 10);
+      const J = await sb.from('tcgo_jornadas').select('*').gte('fecha', desde).order('fecha', { ascending: false });
+      if (J.error) { this.lastError = J.error.message; return 0; }
+      const pend = readJson(LS_Q, {});
+      let n = 0, best = null;
+      for (const r of J.data || []) {
+        const loc = st.jornadas[r.id];
+        const queued = Object.keys(pend).some((t) => Object.values(pend[t] || {}).some((x) => x.jornada_id === r.id || x.id === r.id));
+        if (loc && ((loc.paquetes || []).length > 0 || queued)) { if (!best && (loc.paquetes || []).length) best = loc; continue; }   // lo local manda si tiene datos
+        const [P, A, E] = await Promise.all([
+          sb.from('tcgo_paquetes').select('*').eq('jornada_id', r.id).limit(5000),
+          sb.from('tcgo_paradas').select('*').eq('jornada_id', r.id).limit(5000),
+          sb.from('tcgo_entregas').select('*').eq('jornada_id', r.id).limit(5000),
+        ]);
+        if (P.error || A.error || E.error) { this.lastError = (P.error || A.error || E.error).message; continue; }
+        if (!(P.data || []).length) continue;
+        const j = { id: r.id, fecha: r.fecha, flota_id: r.flota_id, tarifa: r.tarifa || {}, nombre: (r.route_meta || {}).nombre || '', routeMeta: r.route_meta || {}, paquetes: [], paradas: [], entregas: {} };
+        P.data.forEach((p) => j.paquetes.push({
+          id: p.id, codigo: p.codigo, cp: p.cp, addr: p.direccion || '', dest: p.destinatario || '', tel: p.telefono || '', peso_kg: p.peso_kg, bulto: p.bulto,
+          scanned: !!p.escaneado, scannedAt: p.escaneado_at, repartidor: p.repartidor_id || null, placeholder: /^LOTE-/.test(p.codigo),
+          labelAtScan: p.etiqueta_saca ? { saca: p.etiqueta_saca, parada: p.etiqueta_parada } : null,
+        }));
+        A.data.forEach((a) => j.paradas.push({ id: a.id, key: a.direccion_norm, num: a.num, saca: a.saca, order: a.orden, addr: a.direccion, cp: a.cp, lat: a.lat, lng: a.lng, conf: a.geo_conf, doubtful: ['manual', 'exact'].indexOf(a.geo_conf) < 0 }));
+        E.data.forEach((e) => { j.entregas[e.entrega_key] = { id: e.id, estado: e.estado, at: e.estado_at, nota: e.nota }; });
+        // el vacío local de ese mismo día se sustituye
+        Object.keys(st.jornadas).forEach((k) => { const x = st.jornadas[k]; if (x.fecha === j.fecha && !(x.paquetes || []).length && x.id !== j.id) delete st.jornadas[k]; });
+        st.jornadas[j.id] = j; n++;
+        if (!best) best = j;
+      }
+      if (n) {
+        const act = st.jornadas[st.jornadaActiva];
+        if (!act || !(act.paquetes || []).length) st.jornadaActiva = (best || {}).id || st.jornadaActiva;
+        TcGo.store.save();
+      }
+      return n;
     },
   });
 

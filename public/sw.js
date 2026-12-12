@@ -6,7 +6,7 @@
  *   2) por si aparece otra redirección, todo lo que se guarda o se devuelve pasa por clean() (copia no redirigida).
  * tests/sw.test.js vigila ambas cosas.
  */
-const VER = 'tcgo-v16';
+const VER = 'tcgo-v17';
 const SHELL = [
   './', 'ingesta', 'liquidacion', 'tarifas',
   'css/app.css', 'js/env.js', 'js/core.js', 'js/supabase-client.js', 'js/login-gate.js', 'js/geo-cache.js', 'js/routing-engine.js', 'js/ingesta-parser.js',

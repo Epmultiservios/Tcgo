@@ -87,4 +87,15 @@ eq(T.route.solve(Tm,nodes,122),ord,'determinista');
   j.entregas.y.estado='pendiente'; eq(T.billing.compute(j,t,'rep2').totals.total,0,'sin entregar no se paga');
   eq(M.repCounts(j),{rep1:2,rep2:1},'repCounts');
 }
+// --- geocodificador: selección de portal en Cartociudad (respuestas reales de Sueca)
+{
+  const G=T.geo, cand=(addr,pn,lat,lng,ext)=>({type:'portal',address:addr,portalNumber:pn,lat,lng,postalCode:'46410',muni:'Sueca',extension:ext||null});
+  const list=[cand('CALLE SEQUIAL DEL 71 A, Sueca',71,39.20606,-0.31065,'A'),cand('CALLE SEQUIAL DEL 11, Sueca',11,39.20340,-0.31063),cand('CALLE SEQUIAL DEL 69, Sueca',69,39.2058,-0.3106),cand('CALLE FORESSOS DELS 71, Sueca',71,39.1,-0.2)];
+  const q=(street,number)=>({tokens:N.streetTokens(street),number,cp:'46410'});
+  let r=G.cartoPick(list,q('Carrer del Sequial','71'),'Sueca');
+  eq([r.conf,+r.lat.toFixed(4)],['exact',39.2061],'cartociudad: portal exacto (no la calle equivocada)');
+  r=G.cartoPick(list,q('Carrer del Sequial','73'),'Sueca'); eq([r.conf,+r.lat.toFixed(3)],['calle',39.206],'cartociudad: sin portal exacto -> el más cercano, dudoso');
+  eq(G.cartoPick(list,q('Carrer de la Punta','5'),'Sueca'),null,'cartociudad: calle distinta -> descartado');
+  eq(G.cartoPick([cand('CALLE SEQUIAL DEL 71, Cullera',71,1,1)].map(x=>Object.assign(x,{postalCode:'46400',muni:'Cullera'})),q('Carrer del Sequial','71'),'Sueca'),null,'cartociudad: otro municipio -> descartado');
+}
 console.log(fail?('\n'+fail+' FALLOS'):'\nTODO OK'); process.exit(fail?1:0);

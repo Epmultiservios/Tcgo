@@ -13,7 +13,8 @@
   const LS_GEO = ENV.k('geo_cache');
   const LS_CP = ENV.k('cp_centers');
   const PHOTON = 'https://photon.komoot.io/api/';
-  const TIMEOUT = 3500;
+  const CARTO = 'https://www.cartociudad.es/geocoder/api/geocoder/candidates';   // IGN/Cartociudad: callejero y portales oficiales de España
+  const TIMEOUT = 3500, CARTO_TIMEOUT = 8000;
 
   /* =====================================================
    *  NORMALIZACIÓN
@@ -139,6 +140,13 @@
    * ===================================================== */
   let cache = {};
   try { cache = JSON.parse(localStorage.getItem(LS_GEO)) || {}; } catch (e) { cache = {}; }
+  try {
+    // v2: Cartociudad pasa a ser la fuente principal. Se descartan las entradas dudosas de Photon (no las manuales ni las exactas).
+    if (localStorage.getItem(LS_GEO + '_v') !== '2') {
+      Object.keys(cache).forEach((k) => { const e = cache[k]; if (e && e.conf !== 'manual' && !(e.src === 'cartociudad') && !(e.conf === 'exact' && e.src === 'photon')) delete cache[k]; });
+      localStorage.setItem(LS_GEO, JSON.stringify(cache)); localStorage.setItem(LS_GEO + '_v', '2');
+    }
+  } catch (e) { /* noop */ }
   let cpCenters = {};
   try { cpCenters = JSON.parse(localStorage.getItem(LS_CP)) || {}; } catch (e) { cpCenters = {}; }
   const neg = {}; // fallos de red (memoria, 10 min)
@@ -221,6 +229,38 @@
     return best;
   }
 
+  const VIA = /^(calle|avenida|plaza|camino|paseo|ronda|carretera|travesia|urbanizacion|pasaje|callejon|glorieta|via|poligono|partida|sendero|rambla|bulevar)\s+/i;
+  const base = (x) => strip(x).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  /** Elige el mejor candidato de Cartociudad para (calle, número, CP, municipio). */
+  function cartoPick(list, q, muni) {
+    let cands = [];
+    (list || []).forEach((c) => {
+      if (!c || c.lat == null || c.lng == null) return;
+      if (q.cp && c.postalCode && c.postalCode !== q.cp && !(muni && base(c.muni) === base(muni))) return;
+      if (!q.cp && muni && c.muni && base(c.muni) !== base(muni)) return;
+      let name = String(c.address || '').split(',')[0].trim();
+      name = name.replace(/\s+\d+\s*[A-Za-z]?$/, '').replace(VIA, '');
+      const sim = dice(norm.streetTokens(name), q.tokens);
+      if (sim < 0.6) return;
+      cands.push({ c, sim, pn: c.type === 'portal' && c.portalNumber != null ? +c.portalNumber : null });
+    });
+    if (!cands.length) return null;
+    const top = Math.max.apply(null, cands.map((x) => x.sim));
+    cands = cands.filter((x) => x.sim >= top - 0.05);
+    const want = q.number ? +q.number : null;
+    let best = null;
+    if (want != null) {
+      const ex = cands.find((x) => x.pn === want);
+      if (ex) best = { x: ex, conf: 'exact' };
+      else {
+        const withN = cands.filter((x) => x.pn != null).sort((a, b) => Math.abs(a.pn - want) - Math.abs(b.pn - want));
+        if (withN.length) best = { x: withN[0], conf: 'calle' };
+      }
+    }
+    if (!best) best = { x: cands[0], conf: top >= 0.7 ? 'calle' : 'baja' };
+    return { lat: best.x.c.lat, lng: best.x.c.lng, conf: best.conf, sim: best.x.sim, score: best.x.sim * 5 + (best.conf === 'exact' ? 3 : 0), src: 'cartociudad' };
+  }
+
   /**
    * Geocodifica UNA dirección. Siempre resuelve (nunca lanza ni se queda colgada).
    * @returns {{lat,lng,conf,doubtful,fromCache,ok,net,key}}
@@ -248,19 +288,34 @@
     const r = center.r || 0.09;
     const bbox = [center.lng - r, center.lat - r * 0.8, center.lng + r, center.lat + r * 0.8].join(',');
     const q = { tokens: norm.streetTokens(pa.street), number: pa.number, cp };
-    let best = null, netFail = 0;
-    for (const v of variants) {
+    let best = null, netFail = 0, src = 'photon';
+    // 1) Cartociudad (oficial, con portales). Dos variantes como máximo.
+    let cartoFail = 0, cartoTry = 0;
+    for (const v of variants.slice(0, 2)) {
+      if (opts.signal && opts.signal.aborted) break;
+      cartoTry++;
+      try {
+        const j = await fetchJson(CARTO + '?q=' + encodeURIComponent(v) + '&limit=10&no_process=municipio', CARTO_TIMEOUT, opts.signal);
+        const c = cartoPick(Array.isArray(j) ? j : [], q, center.muni);
+        if (c && (!best || c.score > best.score)) { best = c; src = 'cartociudad'; }
+        if (best && best.conf === 'exact') break;
+      } catch (e) { cartoFail++; }
+    }
+    // 2) Photon sólo si Cartociudad no respondió o no encontró nada
+    for (const v of (best ? [] : variants)) {
       if (opts.signal && opts.signal.aborted) break;
       try {
         const j = await fetchJson(PHOTON + '?q=' + encodeURIComponent(v) + '&limit=8&bbox=' + bbox +
           '&lat=' + center.lat + '&lon=' + center.lng, TIMEOUT, opts.signal);
         const c = pick(j.features, q);
         if (c && (!best || c.score > best.score)) best = c;
-        if (best && best.conf !== 'baja') break; // suficiente
+        if (best && best.conf !== 'baja') { src = 'photon'; break; } // suficiente
+        if (best) src = 'photon';
       } catch (e) { netFail++; }
     }
+    if (!best && cartoFail === cartoTry) netFail = Math.max(netFail, variants.length);
     if (best) {
-      const entry = { lat: best.lat, lng: best.lng, conf: best.conf, src: 'photon', cp, num: !!pa.number, q: variants[0], t: Date.now() };
+      const entry = { lat: best.lat, lng: best.lng, conf: best.conf, src: best.src || src, cp, num: !!pa.number, q: variants[0], t: Date.now() };
       put(key, entry, true);
       return { lat: best.lat, lng: best.lng, conf: best.conf, doubtful: isDoubtful(entry), ok: true, key };
     }
@@ -326,6 +381,7 @@
     let n = 0;
     rows.forEach((r) => {
       if (cache[r.key] && cache[r.key].conf === 'manual') return;
+      if (r.src === 'photon' && r.conf !== 'manual' && r.conf !== 'exact') return;   // Cartociudad manda
       if (!cache[r.key]) { cache[r.key] = { lat: r.lat, lng: r.lng, conf: r.conf, src: r.src, cp: r.cp, num: /\|\d/.test(r.key.split('|')[2] || ''), t: Date.now() }; n++; }
     });
     if (n) persist();
@@ -333,7 +389,7 @@
   }
 
   TcGo.geo = {
-    geocode, geocodeBatch, setManual, parseLatLng, cpCenter, pullRemote,
+    geocode, geocodeBatch, setManual, cartoPick, parseLatLng, cpCenter, pullRemote,
     lookup(addrRaw, cpHint) {
       const pa = norm.parseAddress(addrRaw);
       return cache[norm.addrKey(pa, pa.cp || cpHint)] || null;
