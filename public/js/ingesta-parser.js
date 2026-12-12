@@ -74,9 +74,9 @@
   const NAME_RE = /^[A-Za-zÀ-ÿ'’.\- ]{3,}$/;
   const cleanLine = (l) => l.replace(/^[&@©|\[\]\-—=*•]+\s*/, '').replace(/^\d{1,3}\]\s*/, '').replace(/\s+[OoQ©@=—–|]$/, '').trim();
 
-  function parseCard(lines, cp, muni) {
-    const codeIdx = lines.length - 1;
-    const codigo = (lines[codeIdx].match(/\b(\d{14,22})\b/) || [])[1];
+  function parseCard(lines, cp, muni, lote) {
+    const codeIdx = lote ? lines.length : lines.length - 1;      // lote: tarjeta «Entregado en lote», sin código
+    const codigo = lote ? 'LOTE' : (lines[codeIdx].match(/\b(\d{14,22})\b/) || [])[1];
     if (!codigo) return null;
     const body = lines.slice(0, codeIdx).map(cleanLine).filter((l) => l && !UI_NOISE.test(l) && l.replace(/[^A-Za-zÀ-ÿ0-9]/g, '').length >= 4);
     let ti = -1, tel = '';
@@ -84,7 +84,7 @@
     let ni = -1;
     if (ti > 0 && !STREET.test(body[ti - 1])) ni = ti - 1;
     else if (ti < 0) { for (let i = body.length - 1; i > 0; i--) if (NAME_RE.test(body[i]) && !STREET.test(body[i])) { ni = i; break; } }
-    const dest = ni >= 0 ? body[ni].replace(/\s+/g, ' ') : '';
+    const dest = ni >= 0 ? body[ni].replace(/\s+/g, ' ').replace(/^[\d\W]{1,4}\s*(?=[A-Za-zÀ-ÿ])/, '') : '';   // quita restos del icono ("8, Julia" -> "Julia")
     const addr = body.filter((l, i) => i !== ni && i !== ti).join(' ').replace(/\s+/g, ' ').replace(/\s+[OoQEJ=]{1,2}(?:\s+[OoQEJ=a]{1,2})*$/, '').replace(/\b(Espa[ñn]a|Spain|Valencia)\s+\d$/, '$1').trim();
     return { codigo, addr, dest, tel, peso_kg: null, cp: cp || '', muni: muni || '' };
   }
@@ -258,14 +258,29 @@
   /* =====================================================
    *  OCR (Tesseract.js) + preprocesado
    * ===================================================== */
-  let worker = null;
-  async function getWorker() {
-    if (worker) return worker;
+  // Pool de workers: varios fotogramas se leen a la vez. Idiomas: castellano + valenciano/catalán (en pruebas con el vídeo
+  // real lee igual que castellano+inglés; el inglés no hace falta porque los códigos y teléfonos son dígitos).
+  let pool = null;
+  const poolSize = () => Math.max(1, Math.min(3, ((root.navigator && root.navigator.hardwareConcurrency) || 2) - 1));
+  async function getPool() {
+    if (pool) return pool;
     if (!root.Tesseract) await loadScript(CDN.tesseract);
-    worker = await root.Tesseract.createWorker(['spa', 'eng']);
-    return worker;
+    const n = poolSize();
+    const ws = await Promise.all(Array.from({ length: n }, () => root.Tesseract.createWorker(['spa', 'cat'])));
+    pool = { ws, free: ws.slice(), waiters: [], size: n };
+    return pool;
   }
-  async function closeOcr() { if (worker) { try { await worker.terminate(); } catch (e) { /* noop */ } worker = null; } }
+  async function acquire() {
+    const p = await getPool();
+    if (p.free.length) return p.free.pop();
+    return new Promise((res) => p.waiters.push(res));
+  }
+  function release(w) { const p = pool; if (!p) return; const next = p.waiters.shift(); if (next) next(w); else p.free.push(w); }
+  async function closeOcr() {
+    if (!pool) return;
+    const p = pool; pool = null;
+    await Promise.all(p.ws.map((w) => w.terminate().catch(() => {})));
+  }
 
   /** Escala de grises + estiramiento de contraste (percentiles 1–99 %). */
   function preprocess(canvas) {
@@ -285,9 +300,11 @@
   }
 
   async function ocrCanvas(canvas) {
-    const w = await getWorker();
-    const r = await w.recognize(preprocess(canvas));
-    return r.data.text || '';
+    const w = await acquire();
+    try {
+      const r = await w.recognize(preprocess(canvas));
+      return r.data.text || '';
+    } finally { release(w); }
   }
 
   /* =====================================================
@@ -355,24 +372,126 @@
     });
   }
 
+  /* ---- Cobertura por desplazamiento: se lee un fotograma cada vez que la lista se ha movido ~30 % de su altura ---- */
+  const BAND0 = 0.16, BAND1 = 0.86;      // zona de la lista (sin cabecera ni barra inferior fijas)
+  const COVER = 0.3;                       // fracción de la zona que debe desplazarse entre dos lecturas (solape ~70 %)
+
+  /** Reduce a ~160 px de ancho la zona de la lista (gris, media por bloques). */
+  function bandOf(gray, w, h) {
+    const k = Math.max(1, Math.round(w / 160)), bw = Math.floor(w / k), y0 = Math.floor(h * BAND0), y1 = Math.floor(h * BAND1);
+    const bh = Math.floor((y1 - y0) / k), out = new Float32Array(bw * bh), n = k * k;
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+      let a = 0; for (let j = 0; j < k; j++) { const o = (y0 + y * k + j) * w + x * k; for (let i = 0; i < k; i++) a += gray[o + i]; }
+      out[y * bw + x] = a / n;
+    }
+    return { d: out, w: bw, h: bh };
+  }
+  /** Desplazamiento vertical d (filas) tal que cur[y] ≈ prev[y+d] (d>0: la lista sube). ok=false si no hay coincidencia fiable (cambio de pantalla). */
+  function vshift(prev, cur, maxFrac) {
+    const w = prev.w, h = prev.h, maxS = Math.floor(h * (maxFrac || 0.7));
+    let best = 1e18, bd = 0, sum = 0, cnt = 0;
+    for (let d = -maxS; d <= maxS; d++) {
+      const y0 = Math.max(0, -d), y1 = Math.min(h, h - d), rows = y1 - y0;
+      if (rows < h * 0.25) continue;
+      let e = 0, c = 0;
+      for (let y = y0; y < y1; y += 2) { const a = y * w, b = (y + d) * w; for (let x = 0; x < w; x += 2) { e += Math.abs(cur.d[a + x] - prev.d[b + x]); c++; } }
+      e /= c; sum += e; cnt++;
+      if (e < best) { best = e; bd = d; }
+    }
+    const mean = cnt ? sum / cnt : 0;
+    return { d: bd, err: best, ok: best < 0.6 * mean && best < 40 };
+  }
+
+  /** Tarjetas «Entregado en lote» de una lectura OCR: [{dest, tel, addr, cp, muni, n}] (n = «Total de paquetes N»). */
+  function parseLotes(text) {
+    const L = String(text || '').split('\n').map((x) => x.trim()).filter(Boolean), out = [];
+    L.forEach((l, i) => {
+      const m = /Total\s+de\s+paquetes\s*(\d{1,3})/i.exec(l);
+      if (!m) return;
+      let s = i - 1, cp = '', muni = '';
+      for (; s >= 0 && i - s <= 12; s--) { const mc = cleanLine(L[s]).match(CARD_CP) || L[s].match(CARD_CP); if (mc) { cp = mc[1]; muni = mc[2].trim(); break; } }
+      if (!cp) return;                                   // tarjeta cortada: se leerá en otro fotograma
+      const r = parseCard(L.slice(s + 1, i), cp, muni, true);
+      if (r && (r.tel || r.dest)) out.push({
+        dest: r.dest.replace(/\s+[\dOo]$/, '').trim(),
+        tel: r.tel, cp, muni, n: +m[1],
+        addr: r.addr.replace(/\s+\d\s+[A-Za-z]{1,2}$/, '').replace(/\s+[\dOo]$/, '').replace(/[^\wÀ-ÿ)\].]+$/, '').trim(),
+      });
+    });
+    return out;
+  }
+  /** Une lecturas de lotes de varios fotogramas (clave: teléfono; campos por mayoría). */
+  function mergeLotes(list, map) {
+    list.forEach((x) => {
+      const k = x.tel || ('d:' + String(x.dest).toLowerCase());
+      const e = map.get(k) || { tel: x.tel, n: 0, v: { dest: {}, addr: {}, cp: {}, muni: {} } };
+      e.n = Math.max(e.n, x.n);
+      ['dest', 'addr', 'cp', 'muni'].forEach((f) => { if (x[f]) e.v[f][x[f]] = (e.v[f][x[f]] || 0) + 1; });
+      map.set(k, e);
+    });
+    return map;
+  }
+  const lotesList = (map) => Array.from(map.values()).map((e) => {
+    const pick = (o) => Object.entries(o).sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)[0];
+    const g = (f) => (pick(e.v[f]) || [''])[0];
+    return { id: 'l' + (e.tel || g('dest')).replace(/\W/g, '').slice(-9), tel: e.tel || '', dest: g('dest'), addr: g('addr'), cp: g('cp'), muni: g('muni'), n: e.n };
+  });
+
+  /** Contadores que muestra la app de Cainiao ("Para hacer 147", "Fallar 111", "Mark Fail 111"): total esperado. */
+  const COUNT_RE = /(para\s*hacer|fallar|mark\s*fail|pendientes?)\s*[:·]?\s*(\d{1,4})(?!\d)/gi;
+  function scanCounts(text, acc) {
+    let m; COUNT_RE.lastIndex = 0;
+    while ((m = COUNT_RE.exec(text || ''))) {
+      const k = m[1].toLowerCase().replace(/\s+/g, ''), v = +m[2];
+      if (v > 0) { acc[k] = acc[k] || {}; acc[k][v] = (acc[k][v] || 0) + 1; }
+    }
+    return acc;
+  }
+  /** Tarjetas «Entregado en lote»: muestran «Total de paquetes N» y NO enseñan los códigos de sus paquetes. Se cuentan por teléfono. */
+  function scanLotes(text, acc) {
+    const L = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    L.forEach((l, i) => {
+      const m = /Total\s+de\s+paquetes\s*(\d{1,3})/i.exec(l);
+      if (!m) return;
+      for (let k = Math.max(0, i - 3); k < i; k++) {
+        const t = new RegExp(TEL_RE.source).exec(L[k]);
+        if (t) { const ph = t[1].replace(/\D/g, ''); acc[ph] = Math.max(acc[ph] || 0, +m[1]); break; }
+      }
+    });
+    return acc;
+  }
+  const lotesTotal = (acc) => ({ tarjetas: Object.keys(acc).length, paquetes: Object.values(acc).reduce((a, b) => a + b, 0) });
+
+  /** Valor más repetido de cada contador (descarta lecturas sueltas erróneas) y mayor de ellos. */
+  function expectedFrom(acc) {
+    let best = null;
+    Object.keys(acc).forEach((k) => {
+      const e = Object.entries(acc[k]).sort((a, b) => b[1] - a[1])[0];
+      if (e && e[1] >= 2 && (best == null || +e[0] > best)) best = +e[0];
+    });
+    return best;
+  }
+
   async function fromVideo(file, o) {
     o = o || {};
-    const step = (o.intervalMs || 120) / 1000;
+    const step = (o.intervalMs || 100) / 1000;
     const url = URL.createObjectURL(file);
     const v = document.createElement('video');
     v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
     const found = new Map();
-    const stats = { frames: 0, blurry: 0, repeated: 0, ocr: 0 };
+    const pending = new Set();
+    const counts = {}, lotes = {}, lotesMap = new Map();
+    const stats = { frames: 0, blurry: 0, repeated: 0, ocr: 0, expected: null, lotes: null };
     try {
       await once(v, 'loadedmetadata', 15000);
       if (!isFinite(v.duration) || !v.videoWidth) throw new Error('Vídeo no legible');
-      const W = Math.min(v.videoWidth, 1920), H = Math.round((v.videoHeight * W) / v.videoWidth);
-      const full = document.createElement('canvas'); full.width = W; full.height = H;
-      const fctx = full.getContext('2d', { willReadFrequently: true });
+      const W = Math.min(v.videoWidth, 810), H = Math.round((v.videoHeight * W) / v.videoWidth);   // 810 px de ancho basta y acelera el OCR
+      await getPool();
       const sw = 480, sh = Math.max(1, Math.round((H * sw) / W));
       const small = document.createElement('canvas'); small.width = sw; small.height = sh;
       const sctx = small.getContext('2d', { willReadFrequently: true });
-      const state = { sharps: [], lastSig: null };
+      const sharps = [];
+      let prevBand = null, acc = Infinity;       // acc: desplazamiento acumulado (fracción de la lista) desde la última lectura
       const total = Math.floor(v.duration / step) + 1;
       for (let i = 0; i < total; i++) {
         if (o.signal && o.signal.aborted) break;
@@ -382,19 +501,31 @@
         sctx.drawImage(v, 0, 0, sw, sh);
         const gray = grayOf(sctx, sw, sh);
         const sharp = laplacianVariance(gray, sw, sh);
-        const dec = shouldProcess(state, sharp, signature(gray, sw, sh));
-        if (!dec.ok) { if (dec.why === 'borroso') stats.blurry++; else stats.repeated++; }
+        sharps.push(sharp);
+        const band = bandOf(gray, sw, sh);
+        if (!prevBand) acc = Infinity;
+        else { const vs = vshift(prevBand, band); acc += vs.ok ? Math.abs(vs.d) / band.h : 1; }
+        prevBand = band;
+        const thr = Math.max(15, sharps.length >= 8 ? 0.55 * median(sharps) : 15);
+        if (acc < COVER) stats.repeated++;                                   // la lista casi no se ha movido: nada nuevo que leer
+        else if (sharp < thr && acc < 0.8) stats.blurry++;                   // borroso por arrastre: se espera al siguiente fotograma nítido
         else {
-          fctx.drawImage(v, 0, 0, W, H);          // alta resolución solo para los fotogramas buenos
-          const text = await ocrCanvas(full);
-          stats.ocr++;
-          merge(parseText(text), found);
+          const full = document.createElement('canvas'); full.width = W; full.height = H;
+          full.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, 0, W, H);
+          acc = 0;
+          const job = ocrCanvas(full).then((text) => { stats.ocr++; scanCounts(text, counts); scanLotes(text, lotes); mergeLotes(parseLotes(text), lotesMap); merge(parseText(text), found); }).catch(() => {}).then(() => { pending.delete(job); });
+          pending.add(job);
+          if (pending.size >= pool.size + 1) await Promise.race(pending);   // mientras se leen unos fotogramas, se sigue avanzando en el vídeo
         }
         if (o.onProgress) o.onProgress(i + 1, total, Object.assign({ found: found.size }, stats));
         if (i % 20 === 0) await new Promise((r) => setTimeout(r, 0));
       }
     } finally { URL.revokeObjectURL(url); }
-    return { list: Array.from(found.values()), stats };
+    await Promise.all(Array.from(pending));
+    stats.expected = expectedFrom(counts);
+    stats.lotes = lotesTotal(lotes);
+    const lotesOut = lotesList(lotesMap);
+    return { list: Array.from(found.values()), stats, lotes: lotesOut };
   }
 
   /* =====================================================
@@ -444,7 +575,7 @@
     o = o || {};
     const found = new Map();
     const arr = Array.from(files);
-    const report = { files: arr.length, errors: [], video: null };
+    const report = { files: arr.length, errors: [], video: null, lotes: [] };
     for (let fi = 0; fi < arr.length; fi++) {
       const f = arr[fi], name = f.name.toLowerCase(), tag = '(' + (fi + 1) + '/' + arr.length + ') ' + f.name;
       try {
@@ -454,7 +585,7 @@
             signal: o.signal,
             onProgress: (d, t, s) => { o.onStatus && o.onStatus(tag + ' · fotograma ' + d + '/' + t + ' · OCR ' + s.ocr + ' · borrosos ' + s.blurry + ' · ' + s.found + ' paquetes'); o.onProgress && o.onProgress((fi + d / t) / arr.length); },
           });
-          list = r.list; report.video = r.stats;
+          list = r.list; report.video = r.stats; r.lotes.forEach((x) => report.lotes.push(x));
         } else if (/\.(xlsx|xls|xlsm|ods)$/.test(name)) { o.onStatus && o.onStatus(tag + ' · leyendo hoja…'); list = await fromSpreadsheet(f); }
         else if (/\.csv$|\.tsv$/.test(name)) { list = fromRows(parseCsvText(await f.text())); }
         else if (/\.pdf$/.test(name) || f.type === 'application/pdf') { list = await fromPdf(f, (p, n) => o.onStatus && o.onStatus(tag + ' · página ' + p + '/' + n)); }
@@ -472,6 +603,6 @@
 
   TcGo.ingesta = {
     parseText, fromJson, fromRows, fromFiles, fromVideo, fromImage, fromPdf, fromSpreadsheet, parseCsvText, mapColumns, merge,
-    laplacianVariance, signature, sigDiff, shouldProcess, preprocess,
+    parseLotes, mergeLotes, lotesList, scanCounts, scanLotes, lotesTotal, expectedFrom, bandOf, vshift, laplacianVariance, signature, sigDiff, shouldProcess, preprocess,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

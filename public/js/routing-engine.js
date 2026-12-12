@@ -96,6 +96,16 @@
     return out;
   };
 
+  /** Repartidor de un paquete: el asignado a mano o el de su saca (j.asign = {saca: user_id}). */
+  Model.repOf = function (j, p) {
+    if (p.repartidor) return p.repartidor;
+    const l = Model.label(j, p);
+    return (l && j.asign && j.asign[l.saca]) || null;
+  };
+  /** Cuántos paquetes lleva cada repartidor: {user_id|'': n}. */
+  Model.repCounts = function (j) {
+    const o = {}; (j.paquetes || []).forEach((p) => { const r = Model.repOf(j, p) || ''; o[r] = (o[r] || 0) + 1; }); return o;
+  };
   Model.sortedStops = (j) => (j.paradas || []).slice().sort((a, b) => (a.order == null ? 1e9 : a.order) - (b.order == null ? 1e9 : b.order));
   Model.stopPkgCount = (j, s) => (j.paquetes || []).filter((p) => p.stopKey === s.key).length;
   Model.noAddress = (j) => (j.paquetes || []).filter((p) => !p.stopKey);

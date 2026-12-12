@@ -67,12 +67,30 @@
     <div class="row sp"><h2>Conexión Supabase</h2><span class="pill" id="dbPill"></span></div>
     <label class="f">Project URL<input id="sbUrl" placeholder="https://xxxx.supabase.co" autocapitalize="off"></label>
     <label class="f">Anon / publishable key<input id="sbKey" placeholder="eyJ…" autocapitalize="off"></label>
-    <div class="tiny muted">Ejecuta <code>sql/schema.sql</code> en el SQL Editor y activa <b>Allow anonymous sign-ins</b> en Authentication. Sin credenciales, TcGo funciona 100 % local.</div>
+    <label class="f">Correo<input id="sbEmail" type="email" autocomplete="username" autocapitalize="off" placeholder="usuario@correo.com"></label>
+    <label class="f">Contraseña<input id="sbPass" type="password" autocomplete="current-password"></label>
+    <div class="tiny muted" id="sbWho"></div>
+    <div class="tiny muted">Inicio de sesión con correo y contraseña (la contraseña no se guarda; solo la sesión). Sin sesión, TcGo funciona 100 % local y guarda los cambios en cola.</div>
     <div class="btns">
-      <button class="btn pri" id="saveS">Guardar y sincronizar</button>
+      <button class="btn pri" id="loginS">Iniciar sesión y sincronizar</button>
+      <button class="btn" id="logoutS">Cerrar sesión</button>
+      <button class="btn" id="saveS">Guardar y sincronizar</button>
       <button class="btn" id="testS">Probar conexión</button>
     </div>
     <div id="dbMsg" class="small muted"></div>
+  </div>
+
+  <div class="card col" style="gap:10px" id="equipoCard" hidden>
+    <div class="row sp"><h2>Equipo</h2><span class="pill" id="empNombre"></span></div>
+    <div id="equipoList" class="col" style="gap:6px"></div>
+    <div class="tiny muted">Añade repartidores por correo: deben tener ya una cuenta. Los repartidores usan las flotas y tarifas de la empresa; solo el administrador las cambia y liquida.</div>
+    <div class="row" style="gap:8px" id="equipoAdd">
+      <input id="eqEmail" type="email" class="grow" placeholder="correo del repartidor" autocapitalize="off">
+      <input id="eqPass" type="password" class="grow" placeholder="contraseña (mín. 8) si es cuenta nueva" autocomplete="new-password">
+      <select id="eqRol"><option value="repartidor">Repartidor</option><option value="admin">Administrador</option></select>
+      <button class="btn pri" id="eqBtn">Añadir</button>
+    </div>
+    <div id="eqMsg" class="small muted"></div>
   </div>
 
   <div class="card col" style="gap:10px">
@@ -85,6 +103,7 @@
 <script src="js/env.js"></script>
 <script src="js/core.js"></script>
 <script src="js/supabase-client.js"></script>
+<script src="js/login-gate.js"></script>
 <script src="js/geo-cache.js"></script>
 <script src="js/routing-engine.js"></script>
 <script>
@@ -164,6 +183,73 @@
     fill();
   }
   $('#saveS').onclick = () => connect(true);
+  $('#loginS').onclick = async () => {
+    TcGo.db.setCfg({ url: $('#sbUrl').value.trim(), anonKey: $('#sbKey').value.trim() });
+    TcGo.db.ready = false; TcGo.db.sb = null;
+    $('#dbMsg').textContent = 'Iniciando sesión…';
+    const ok = await TcGo.db.login($('#sbEmail').value, $('#sbPass').value);
+    $('#sbPass').value = '';
+    if (!ok) { $('#dbMsg').textContent = '✖ ' + (TcGo.db.lastError || 'No se pudo iniciar sesión'); pill(); return; }
+    TcGo.db.syncState(); await TcGo.db.flush();
+    $('#dbMsg').textContent = TcGo.db.lastError ? '⚠ ' + TcGo.db.lastError : '✔ Sesión iniciada y sincronizado (' + TCGO_ENV.label + ')';
+    fill();
+  };
+  $('#logoutS').onclick = async () => { await TcGo.db.logout(); $('#dbMsg').textContent = 'Sesión cerrada'; fill(); };
+  TcGo.db.userEmail().then((m) => { if (m) $('#sbWho').textContent = 'Sesión: ' + m + ' · entorno ' + TCGO_ENV.label; }).catch(() => {});
+  async function equipo() {
+    if (!(await TcGo.db.init())) return;
+    await TcGo.db.membership();
+    if (!TcGo.db.multi || !TcGo.db.empresa) return;
+    const admin = TcGo.db.rol === 'admin';
+    $('#equipoCard').hidden = false; $('#empNombre').textContent = TcGo.db.empresa.nombre || 'Empresa';
+    $('#equipoAdd').hidden = !admin;
+    const rows = await TcGo.db.equipo(), box = $('#equipoList'); box.innerHTML = '';
+    const tr = admin ? await TcGo.db.tarifasRep() : {};
+    rows.forEach((m) => {
+      const d = document.createElement('div'); d.className = 'row sp'; d.style.flexWrap = 'wrap';
+      const l = document.createElement('span'); l.textContent = m.email + ' · ' + (m.rol === 'admin' ? 'Administrador' : 'Repartidor');
+      d.appendChild(l);
+      if (admin && m.rol !== 'admin') {
+        const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'Quitar';
+        b.onclick = async () => { if (confirm('¿Quitar a ' + m.email + ' de la empresa?')) { await TcGo.db.quitarMiembro(m.user_id); equipo(); } };
+        d.appendChild(b);
+      }
+      box.appendChild(d);
+      if (admin && m.rol !== 'admin') {
+        const st = TcGo.store.state; st.repActivos = st.repActivos || {};
+        const lab = document.createElement('label'); lab.className = 'row'; lab.style.cssText = 'gap:6px;width:100%;padding-top:4px';
+        const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!st.repActivos[m.user_id];
+        cb.onchange = () => { if (cb.checked) st.repActivos[m.user_id] = true; else delete st.repActivos[m.user_id]; TcGo.store.save(); };
+        lab.appendChild(cb); lab.appendChild(document.createTextNode(' Reparte en la ruta de hoy (se usa en Ruta → Repartidores → Repartir)')); box.appendChild(lab);
+        const t = tr[m.user_id] || {}, w = document.createElement('div');
+        w.style.cssText = 'width:100%;padding:6px 0 10px';
+        const f = (k, lbl, v) => '<label class="f" style="flex:1;min-width:92px">' + lbl + '<input type="number" step="0.01" min="0" data-k="' + k + '" value="' + (v == null ? '' : v) + '"></label>';
+        w.innerHTML = '<div class="small muted">Lo que le pagas a ' + m.email.split('@')[0] + ' por entrega</div><div class="row" style="gap:8px;flex-wrap:wrap">' +
+          f('tarifa_principal', 'Principal €', t.tarifa_principal) + f('tarifa_adicional', 'Adicional €', t.tarifa_adicional) + f('umbral_kg', 'Pesado desde kg', t.umbral_kg == null ? 5 : t.umbral_kg) +
+          f('supl_pesado', 'Supl. pesado €', t.supl_pesado) + f('supl_extra_kg', '€ por kg extra', t.supl_extra_kg) + '</div>';
+        const sb = document.createElement('button'); sb.className = 'btn sm'; sb.textContent = 'Guardar tarifas'; sb.style.marginTop = '6px';
+        sb.onclick = async () => {
+          const o = {}; w.querySelectorAll('input').forEach((i) => { o[i.dataset.k] = i.value; });
+          sb.textContent = (await TcGo.db.guardarTarifaRep(m.user_id, o)) ? '✔ Guardadas' : (TcGo.db.lastError || 'Error');
+        };
+        w.appendChild(sb); box.appendChild(w);
+      }
+    });
+  }
+  $('#eqBtn').onclick = async () => {
+    const em = $('#eqEmail').value.trim(); if (!em) return;
+    if (!TcGo.db.empresa) { $('#eqMsg').textContent = 'Inicia sesión primero (Conexión con Supabase) para gestionar tu equipo.'; return; }
+    $('#eqMsg').textContent = 'Añadiendo…';
+    const pw = $('#eqPass').value;
+    const r = pw ? await TcGo.db.crearRepartidor(em, pw, $('#eqRol').value) : await TcGo.db.anadirMiembro(em, $('#eqRol').value);
+    if (r.ok) $('#eqPass').value = '';
+    $('#eqMsg').textContent = r.ok ? (r.creada ? 'Cuenta creada y añadida: ' : 'Añadido: ') + em + (r.creada ? '. Dale el correo y la contraseña para que entre.' : '')
+      : r.noAccount ? 'Ese correo aún no tiene cuenta: escribe una contraseña (mín. 8) en el campo de al lado y pulsa Añadir para crearla.'
+      : 'No se pudo añadir: ' + (r.error || 'error desconocido');
+    if (r.ok) { $('#eqEmail').value = ''; equipo(); }
+  };
+  window.addEventListener('tcgo-login', equipo);
+  setTimeout(equipo, 1500);
   $('#testS').onclick = () => connect(false);
   $('#clearGeo').onclick = () => { if (confirm('¿Vaciar la caché local de calles?')) { localStorage.removeItem(TCGO_ENV.k('geo_cache')); util.toast('Caché vaciada. Recarga la página.'); } };
 

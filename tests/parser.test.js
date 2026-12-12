@@ -34,4 +34,32 @@ eq(P.shouldProcess(st,5,sig).ok,false,'descarta borroso'); eq(P.shouldProcess(st
   if (!ok) fail++;
 })();
 
+{ const acc={}; ['Asignado 0 Para hacer 0 Completado 0 Fallar 111','Mark Fail 111 Incidencias 0','Fallar 111','Fallar 11','Mark Fail 111'].forEach(t=>P.scanCounts(t,acc));
+  eq(P.expectedFrom(acc),111,'contador esperado 111 (voto por mayoría, ignora lecturas sueltas)');
+  eq(P.expectedFrom(P.scanCounts('Para hacer 147 Completado 0',P.scanCounts('Para hacer 147',{}))),147,'Para hacer 147');
+  eq(P.expectedFrom(P.scanCounts('Fallar 7',{})),null,'una sola lectura no basta'); }
+
+
+{ // desplazamiento vertical de la lista: imagen sintética de tarjetas repetidas con texto distinto
+  const w=480,h=1040,k=3; let seed=7; const rnd=()=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff;};
+  const rows=[]; for(let y=0;y<h*3;y++){ const card=Math.floor(y/140), inCard=y%140; rows.push(inCard<8?250:(inCard<110?(rnd()<0.18?30:235):245)); }   // 'tarjetas' iguales con ruido propio
+  const img=(off)=>{const g=new Float32Array(w*h);for(let y=0;y<h;y++)for(let x=0;x<w;x++){g[y*w+x]=(x*7+y*13+Math.floor(off+y)*31)%11<3?20:rows[off+y];}return g;};
+  const base=img(300); const mk=(off)=>{const g=new Float32Array(w*h);for(let y=0;y<h;y++){const r=rows[off+y];for(let x=0;x<w;x++){g[y*w+x]=((x*5+(off+y)*17)%13<4)?r*0.2:r;}}return g;};
+  const A=P.bandOf(mk(300),w,h), B=P.bandOf(mk(390),w,h), C=P.bandOf(mk(300),w,h);
+  const v=P.vshift(A,B), v0=P.vshift(A,C);
+  eq(v.ok,true,'vshift fiable con desplazamiento de 90 px'); eq(Math.round(v.d*k/10)*10, 90,'vshift ≈ 90 px (est. '+v.d*k+')');
+  eq(Math.abs(v0.d),0,'vshift 0 cuando no hay movimiento');
+  const Z=P.bandOf(new Float32Array(w*h).fill(255),w,h); eq(P.vshift(A,Z).ok,false,'cambio de pantalla -> no fiable'); }
+
+{ const a=P.scanLotes('Julia Lledo\n620520573\nTotal de paquetes 3\nCARRER CULLERA 17\nMaria Sanfelix\n617 615 131\nTotal de paquetes 2',{});
+  P.scanLotes('Julia Lledo\n620520573\nTotal de paquetes 3',a);
+  eq(P.lotesTotal(a),{tarjetas:2,paquetes:5},'lotes: 2 tarjetas, 5 paquetes (sin contar dos veces la misma)'); }
+// lotes ("Entregado en lote", sin códigos)
+{
+  const txt=['46410, SUECA','Carrer de Cullera, 17, 46410 Sueca, Valencia, España','Entregado en lote 0','8, Julia Lledo','DU 620520573','S Total de paquetes 3','9 CARRER CULLERA 17 Med movil'].join('\n');
+  const l=P.parseLotes(txt);
+  eq([l.length,l[0]&&l[0].tel,l[0]&&l[0].n,l[0]&&l[0].cp,l[0]&&l[0].dest],[1,'620520573',3,'46410','Julia Lledo'],'parseLotes');
+  const m=new Map(); P.mergeLotes(l,m); P.mergeLotes(l,m);
+  eq(P.lotesList(m).length,1,'lotes: mismo teléfono = uno');
+}
 console.log(fail?fail+' FALLOS':'TODO OK'); process.exit(fail?1:0);

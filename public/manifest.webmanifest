@@ -1,7 +1,8 @@
 {
   "name": "TcGo · Suite TC",
   "short_name": "TcGo",
-  "start_url": "index.html",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#f6f7f9",
   "theme_color": "#635bff",

@@ -1,0 +1,11 @@
+-- TcGo · modelo multiempresa (aplicado SOLO en el esquema tcgo_test; pasar a public tras el visto bueno).
+-- Empresas + miembros (admin / repartidor). RLS por empresa: todos los miembros leen y operan
+-- jornadas/paradas/entregas/paquetes; solo el admin gestiona flotas (tarifas) y cortes (liquidación).
+-- empresa_id se rellena sola al insertar (trigger tcgo_set_empresa). RPC: tcgo_crear_empresa(nombre),
+-- tcgo_anadir_miembro(empresa, correo, rol), tcgo_equipo(empresa). Migración completa: 'tcgo_test_multiempresa' en Supabase.
+
+-- Repartidores (migración 'tcgo_test_repartidores', solo en tcgo_test):
+--  * repartidor_id en tcgo_paradas / tcgo_entregas / tcgo_paquetes (asignación por saca, con opción por paquete).
+--  * RLS: el admin opera todo (adm_all); el repartidor solo ve/inserta/actualiza filas con repartidor_id = auth.uid().
+--  * tcgo_repartidor_tarifas(empresa_id, user_id, tarifa_principal, tarifa_adicional, umbral_kg, supl_pesado, supl_extra_kg):
+--    lo que se paga a cada repartidor por entrega; la gestiona el admin, el repartidor lee la suya.

@@ -23,6 +23,7 @@ jobs:
           node tests/plan.test.js
           node tests/parser.test.js
           node tests/env.test.js
+          node tests/sw.test.js
       - name: Elegir sitio según la rama
         run: |
           if [ "$GITHUB_REF_NAME" = "dev" ]; then SITE=tcgo-epmultiservios-test; else SITE=tcgo-epmultiservios; fi

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#635bff">
-<title>TcGo · Ingesta</title>
+<title>TcGo · Cargar</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="css/app.css">
@@ -30,16 +30,25 @@
     <div class="btns" style="margin-top:10px">
       <button class="btn pri" id="parse">Analizar texto</button>
       <label class="btn" style="cursor:pointer">📁 Archivos<input type="file" id="file" multiple hidden accept="video/*,.mp4,.mov,.webm,image/*,.pdf,.xlsx,.xls,.csv,.tsv,.json,.txt"></label>
+      <button class="btn bad" id="reload">🗑 Limpiar ruta y volver a cargar</button>
     </div>
-    <div class="tiny muted" style="margin-top:8px">Vídeo de pantalla con scroll rápido (.mp4 .mov .webm), capturas, Excel, CSV, PDF, JSON o texto. Se muestrea cada 120 ms, se descartan fotogramas borrosos y se deduplica por waybill. Columnas reconocidas: Tracking, Dirección, CP, Municipio, Destinatario, Teléfono, Peso.</div>
+    <div class="tiny muted" style="margin-top:8px">Vídeo de pantalla con scroll rápido (.mp4 .mov .webm), capturas, Excel, CSV, PDF, JSON o texto. Se lee un fotograma cada vez que la lista se desplaza ~30 %, se descartan los borrosos y se deduplica por waybill. Columnas reconocidas: Tracking, Dirección, CP, Municipio, Destinatario, Teléfono, Peso.</div>
     <div id="fileBox" style="margin-top:10px" hidden><div class="banner info"><span id="fileMsg"></span><div class="progress" style="margin-top:8px"><i id="fileBar"></i></div><button class="btn sm" id="fileCancel" style="margin-top:8px">Cancelar</button></div></div>
   </div>
 
   <div class="card" id="previewCard" hidden>
     <div class="row sp"><h2>Vista previa</h2><span class="chip pri" id="pvCount"></span></div>
+    <div id="countWarn" class="banner" hidden style="margin:8px 0"></div>
     <div class="muted small" style="margin:4px 0 8px">Corrige lo que haga falta antes de importar. El CP se deduce del waybill (5 primeros dígitos).</div>
     <div class="scroll-x"><table class="t" id="pvTable"></table></div>
     <button class="btn pri block xl" style="margin-top:12px" id="doImport">Importar a la jornada</button>
+  </div>
+
+  <div class="card" id="lotesCard" hidden>
+    <div class="row sp"><h2>Entregas en lote</h2><span class="chip warn" id="lotesCount"></span></div>
+    <div class="muted small" style="margin:4px 0 8px">Cainiao no enseña los códigos de estos paquetes. Se crean con su nombre y dirección para que entren en la ruta y en el cobro (1ª entrega + adicionales). Al escanearlos se enlazan solos por código postal; corrige lo que haga falta.</div>
+    <div class="scroll-x"><table class="t" id="lotesTable"></table></div>
+    <button class="btn pri block xl" style="margin-top:12px" id="doLotes">Añadir lotes a la jornada</button>
   </div>
 
   <div class="card">
@@ -77,6 +86,7 @@
 <script src="js/env.js"></script>
 <script src="js/core.js"></script>
 <script src="js/supabase-client.js"></script>
+<script src="js/login-gate.js"></script>
 <script src="js/geo-cache.js"></script>
 <script src="js/routing-engine.js"></script>
 <script src="js/ingesta-parser.js"></script>
@@ -87,10 +97,11 @@
   const $ = util.$, esc = util.esc;
   let j = store.jornada();
   let preview = [];
+  let lotesPrev = [];
   let planning = false, planMsg = '', planPct = 0;
   let addedSeq = Date.now();
 
-  TcGo.ui.mount('ingesta', 'Ingesta de manifiestos');
+  TcGo.ui.mount('ingesta', 'Cargar manifiestos');
 
   const parseManifest = (t) => TcGo.ingesta.parseText(t);
 
@@ -146,7 +157,71 @@
     preview = Array.from(map.values());
     if (r.report.errors.length) util.toast(r.report.errors[0], 'bad');
     util.toast(r.list.length + ' paquetes detectados' + (r.report.video ? ' · ' + r.report.video.blurry + ' fotogramas borrosos descartados' : ''), r.list.length ? 'ok' : 'bad');
-    renderPreview();
+    countCheck(r);
+    ((r.report && r.report.lotes) || []).forEach((x) => { const i = lotesPrev.findIndex((y) => y.id === x.id); if (i < 0) lotesPrev.push(x); else lotesPrev[i] = x; });
+    renderPreview(); renderLotes();
+  };
+
+  /** Compara lo leído con el contador que muestra Cainiao (p. ej. «Fallar 111») para avisar si faltan paquetes. */
+  function countCheck(r) {
+    const el = $('#countWarn'), exp = r.report.video && r.report.video.expected, got = r.list.length;
+    if (!exp) { el.hidden = true; return; }
+    el.hidden = false;
+    if (got >= exp) { el.className = 'banner ok'; el.textContent = 'Coincide con el contador de Cainiao: ' + exp + ' paquetes (leídos ' + got + ').'; return; }
+    el.className = 'banner warn';
+    const lo = r.report.video.lotes;
+    if (lo && lo.tarjetas && Math.abs((exp - got) - lo.paquetes) <= 3) {
+      el.textContent = 'Cainiao indica ' + exp + ' paquetes y se han leído ' + got + '. Los ' + (exp - got) + ' que faltan están en ' + lo.tarjetas + ' tarjetas «Entregado en lote» (' + lo.paquetes + ' paquetes): la lista no muestra sus códigos. Escanéalos con la cámara y se añaden a la ruta.';
+      return;
+    }
+    el.textContent = 'Cainiao indica ' + exp + ' paquetes y se han leído ' + got + ' (faltan ' + (exp - got) + '). ' +
+      (lo && lo.tarjetas ? 'Hay ' + lo.tarjetas + ' tarjetas «Entregado en lote» (' + lo.paquetes + ' paquetes) sin código visible. ' : '') +
+      (got < exp * 0.5 ? 'Parece que el vídeo no recorre toda la lista: graba de nuevo desplazando despacio hasta el final.' : 'Revisa la vista previa o graba otra vez más despacio y cárgalo también: se unen sin duplicar.');
+  }
+
+  /* ------------------------------------------------------------
+   * Entregas en lote (sin códigos): se crean huecos con nombre y dirección
+   * ------------------------------------------------------------ */
+  function renderLotes() {
+    $('#lotesCard').hidden = !lotesPrev.length;
+    if (!lotesPrev.length) return;
+    $('#lotesCount').textContent = lotesPrev.length + ' lotes · ' + lotesPrev.reduce((a, b) => a + (+b.n || 0), 0) + ' paquetes';
+    $('#lotesTable').innerHTML = '<tr><th>Destinatario</th><th>Dirección</th><th>Tel.</th><th>Paq.</th><th></th></tr>' +
+      lotesPrev.map((x, i) =>
+        '<tr><td><input data-li="' + i + '" data-f="dest" value="' + esc(x.dest) + '"></td>' +
+        '<td><input data-li="' + i + '" data-f="addr" value="' + esc(x.addr) + '" style="min-width:210px"></td>' +
+        '<td><input data-li="' + i + '" data-f="tel" value="' + esc(x.tel) + '" style="width:104px"></td>' +
+        '<td><input data-li="' + i + '" data-f="n" value="' + esc(x.n) + '" style="width:46px" inputmode="numeric"></td>' +
+        '<td><button class="btn sm ghost" data-ldel="' + i + '">✕</button></td></tr>').join('');
+  }
+  $('#lotesTable').addEventListener('input', (e) => {
+    const t = e.target; if (t.dataset.li == null) return;
+    lotesPrev[+t.dataset.li][t.dataset.f] = t.dataset.f === 'n' ? Math.max(1, parseInt(t.value, 10) || 1) : t.value;
+  });
+  $('#lotesTable').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ldel]'); if (!b) return;
+    lotesPrev.splice(+b.dataset.ldel, 1); renderLotes();
+  });
+  $('#doLotes').onclick = () => {
+    j.lotes = j.lotes || [];
+    let creados = 0;
+    lotesPrev.forEach((x) => {
+      let L = j.lotes.find((y) => y.id === x.id);
+      if (!L) { L = { id: x.id, dest: x.dest, addr: x.addr, tel: x.tel, cp: x.cp, n: x.n }; j.lotes.push(L); }
+      else { L.dest = x.dest; L.addr = x.addr; L.tel = x.tel; L.cp = x.cp; L.n = x.n; }
+      const have = j.paquetes.filter((p) => p.loteId === L.id).length;
+      for (let k = have; k < L.n; k++) {
+        j.paquetes.push({ id: util.uid(), codigo: 'LOTE-' + L.id.slice(-6) + '-' + (k + 1), placeholder: true, loteId: L.id,
+          addr: L.addr, dest: L.dest, tel: L.tel, peso_kg: null, bulto: 'normal', scanned: false, addedAt: ++addedSeq, cp: L.cp });
+        creados++;
+      }
+      // si se corrigieron datos del lote, los huecos aún sin código los siguen
+      j.paquetes.filter((p) => p.loteId === L.id && p.placeholder).forEach((p) => { p.addr = L.addr; p.dest = L.dest; p.tel = L.tel; p.cp = L.cp; });
+    });
+    M.assignKeys(j); store.save();
+    util.toast(creados + ' paquetes de lote creados', 'ok');
+    lotesPrev = []; renderAll();
+    if ((j.paradas || []).some((s) => s.num != null)) runPlan('incremental');
   };
 
   $('#doImport').onclick = async () => {
@@ -205,7 +280,7 @@
     if (planning) h = '<div class="banner info"><span>' + esc(planMsg) + '</span><div class="progress" style="margin-top:8px"><i style="width:' + planPct + '%"></i></div></div>';
     else {
       if (m.warning) h += '<div class="banner warn" style="margin-bottom:10px">' + esc(m.warning) + ' <button class="btn sm" style="margin-left:8px" onclick="document.getElementById(\'planFull\').click()">Reintentar</button></div>';
-      if ((j.paradas || []).some((s) => s.num != null)) h += '<div class="banner ok" style="margin-bottom:10px">Ruta lista · <a href="index.html#ruta">Abrir ruta →</a></div>';
+      if ((j.paradas || []).some((s) => s.num != null)) h += '<div class="banner ok" style="margin-bottom:10px">Ruta lista · <a href="./#ruta">Abrir ruta →</a></div>';
     }
     $('#planBox').innerHTML = h;
   }
@@ -266,12 +341,27 @@
   };
   $('#newJ').onclick = () => { j = store.newJornada(); renderAll(); util.toast('Jornada nueva creada', 'ok'); };
   $('#exp').onclick = () => util.download('tcgo-jornada-' + j.fecha + '.json', JSON.stringify({ paquetes: j.paquetes.map((p) => ({ codigo: p.codigo, addr: p.addr, dest: p.dest, tel: p.tel, peso_kg: p.peso_kg })) }, null, 1), 'application/json');
+  /** Borra lo cargado (local y en el servidor) y deja la pantalla lista para cargar otra vez. */
+  function limpiarRuta() {
+    if (ac) ac.abort();
+    j.paquetes = []; j.paradas = []; j.entregas = {}; j.routeMeta = {}; j.lotes = [];
+    preview = []; lotesPrev = []; $('#paste').value = ''; $('#fileBox').hidden = true;
+    if (TcGo.db && TcGo.db.limpiarJornada) TcGo.db.limpiarJornada(j.id);
+    store.save(); renderAll();
+  }
   $('#clear').onclick = () => {
     if (!confirm('¿Vaciar paquetes, paradas y estados de esta jornada?')) return;
-    j.paquetes = []; j.paradas = []; j.entregas = {}; j.routeMeta = {}; store.save(); renderAll();
+    limpiarRuta();
+  };
+  $('#reload').onclick = () => {
+    const n = j.paquetes.length;
+    if (!confirm(n ? 'Se borrarán ' + n + (n === 1 ? ' paquete' : ' paquetes') + ', la ruta y los estados de esta jornada (también en el servidor). ¿Limpiar y volver a cargar?' : '¿Limpiar la pantalla y volver a cargar?')) return;
+    limpiarRuta();
+    util.toast('Ruta eliminada. Elige el archivo o vídeo.', 'ok');
+    $('#file').click();   // abre el selector de archivos para cargar de nuevo
   };
 
-  function renderAll() { renderHeader(); renderPlan(); renderNoAddr(); renderDud(); renderPreview(); }
+  function renderAll() { renderHeader(); renderPlan(); renderNoAddr(); renderDud(); renderPreview(); renderLotes(); }
   M.assignKeys(j);
   renderAll();
 })();

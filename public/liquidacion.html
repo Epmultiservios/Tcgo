@@ -23,9 +23,14 @@
       <label class="f">Flota<select id="fSel"></select></label>
       <label class="f">Tarifas<select id="tMode"><option value="snap">Congeladas en cada jornada</option><option value="now">Actuales de la flota</option></select></label>
     </div>
+    <label class="f" id="repWrap" style="margin-top:10px" hidden>Cobro a
+      <select id="repSel"><option value="">La flota (Cainiao me paga)</option><option value="todos">Pago a repartidores · todos</option></select>
+    </label>
     <div class="btns" style="margin-top:12px">
       <button class="btn pri" id="calc">Calcular</button>
       <button class="btn" id="pull">☁ Traer de Supabase</button>
+      <button class="btn" id="q0">Hoy</button>
+      <button class="btn" id="qw">Semana</button>
       <button class="btn" id="q1">Quincena</button>
       <button class="btn" id="q2">Mes</button>
     </div>
@@ -47,6 +52,11 @@
     </div>
   </div>
 
+  <div class="card" id="repCard" hidden>
+    <h3>Pago por repartidor</h3>
+    <div class="scroll-x"><table class="t" id="repT"></table></div>
+  </div>
+
   <div class="card" id="dayCard" hidden>
     <h3>Por día</h3>
     <div class="scroll-x"><table class="t" id="dayT"></table></div>
@@ -66,6 +76,7 @@
 <script src="js/env.js"></script>
 <script src="js/core.js"></script>
 <script src="js/supabase-client.js"></script>
+<script src="js/login-gate.js"></script>
 <script src="js/geo-cache.js"></script>
 <script src="js/routing-engine.js"></script>
 <script>
@@ -77,6 +88,7 @@
 
   let remote = [];   // jornadas traídas de Supabase
   let current = null; // último cálculo
+  let team = [], rates = {};  // repartidores de la empresa y lo que cobra cada uno
 
   const iso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   function setRange(a, b) { $('#desde').value = iso(a); $('#hasta').value = iso(b); }
@@ -86,6 +98,20 @@
     if (d <= 15) setRange(new Date(n.getFullYear(), n.getMonth(), 1), new Date(n.getFullYear(), n.getMonth(), 15));
     else setRange(new Date(n.getFullYear(), n.getMonth(), 16), new Date(n.getFullYear(), n.getMonth() + 1, 0));
   }
+
+  function monday(d) { const x = new Date(d); const k = (x.getDay() + 6) % 7; x.setDate(x.getDate() - k); return x; }
+  function weekRange() { const n = new Date(), m = monday(n); setRange(m, new Date(m.getFullYear(), m.getMonth(), m.getDate() + 6)); }
+  async function loadTeam() {
+    try {
+      if (!TcGo.db.configured() || !(await TcGo.db.init())) return;
+      await TcGo.db.membership();
+      if (!TcGo.db.multi || TcGo.db.rol !== 'admin') return;
+      team = (await TcGo.db.equipo()).filter((m) => m.rol === 'repartidor'); rates = await TcGo.db.tarifasRep();
+      $('#repWrap').hidden = !team.length;
+      $('#repSel').innerHTML = '<option value="">La flota (Cainiao me paga)</option><option value="todos">Pago a repartidores · todos</option>' + team.map((m) => '<option value="' + m.user_id + '">' + esc(m.email) + '</option>').join('');
+    } catch (e) { /* noop */ }
+  }
+  const nameOf = (id) => { const m = team.find((x) => x.user_id === id); return m ? m.email.split('@')[0] : (id ? 'otro' : 'sin asignar'); };
 
   function fillFlotas() {
     $('#fSel').innerHTML = '<option value="">Todas</option>' + store.state.flotas.map((f) => '<option value="' + f.id + '">' + esc(f.nombre) + '</option>').join('');
@@ -106,14 +132,27 @@
     const mode = $('#tMode').value;
     const rows = [], byDay = {};
     const tot = { entregas: 0, paquetes: 0, adicionales: 0, principal: 0, adicional: 0, suplementos: 0, total: 0 };
+    const rsel = $('#repSel').value, byRep = {};
     js.forEach((j) => {
-      const t = mode === 'now' && store.flota(j.flota_id) ? store.flota(j.flota_id) : (j.tarifa || store.activeFlota());
-      const r = billing.compute(j, t);
-      r.rows.forEach((x) => rows.push(x));
+      const tf = mode === 'now' && store.flota(j.flota_id) ? store.flota(j.flota_id) : (j.tarifa || store.activeFlota());
       const dd = byDay[j.fecha] = byDay[j.fecha] || { fecha: j.fecha, entregas: 0, paquetes: 0, adicionales: 0, principal: 0, adicional: 0, suplementos: 0, total: 0 };
-      Object.keys(r.totals).forEach((k) => { dd[k] += r.totals[k]; tot[k] += r.totals[k]; });
+      const add = (r, rid) => {
+        r.rows.forEach((x) => { if (rid != null) x.rep = rid; rows.push(x); });
+        Object.keys(r.totals).forEach((k) => { dd[k] += r.totals[k]; tot[k] += r.totals[k]; });
+      };
+      if (!rsel) return add(billing.compute(j, tf), null);
+      // pago a repartidores: cada uno con SUS tarifas, sólo lo suyo y sólo entregas marcadas «entregado»
+      const ids = rsel === 'todos' ? Array.from(new Set((j.paquetes || []).map((p) => M.repOf(j, p)).filter(Boolean))) : [rsel];
+      ids.forEach((rid) => {
+        const t = rates[rid] || tf;
+        const b = byRep[rid] = byRep[rid] || { id: rid, asignados: 0, entregas: 0, paquetes: 0, total: 0, sinTarifa: !rates[rid] };
+        b.asignados += (j.paquetes || []).filter((p) => M.repOf(j, p) === rid).length;
+        const r = billing.compute(j, t, rid);
+        b.entregas += r.totals.entregas; b.paquetes += r.totals.paquetes; b.total += r.totals.total;
+        add(r, rid);
+      });
     });
-    current = { desde: $('#desde').value, hasta: $('#hasta').value, flota_id: $('#fSel').value || null, rows, totals: tot, days: Object.values(byDay), nJornadas: js.length };
+    current = { desde: $('#desde').value, hasta: $('#hasta').value, flota_id: $('#fSel').value || null, rows, totals: tot, days: Object.values(byDay), nJornadas: js.length, reps: Object.values(byRep), repMode: !!rsel };
     render();
   }
 
@@ -125,22 +164,26 @@
     $('#sE').textContent = c.totals.entregas; $('#sEe').textContent = util.eur(c.totals.principal);
     $('#sA').textContent = c.totals.adicionales; $('#sAe').textContent = util.eur(c.totals.adicional);
     $('#sS').textContent = util.eur(c.totals.suplementos); $('#sT').textContent = util.eur(c.totals.total);
+    $('#repCard').hidden = !c.repMode;
+    if (c.repMode) $('#repT').innerHTML = '<tr><th>Repartidor</th><th class="r">Asignados</th><th class="r">Entregas</th><th class="r">Paquetes</th><th class="r">A pagar</th></tr>' +
+      (c.reps.map((r) => '<tr><td><b>' + esc(nameOf(r.id)) + '</b>' + (r.sinTarifa ? '<div class="tiny" style="color:var(--bad)">sin tarifa propia: usé la de la flota</div>' : '') + '</td><td class="r mono">' + r.asignados + '</td><td class="r mono">' + r.entregas + '</td><td class="r mono">' + r.paquetes + '</td><td class="r mono"><b>' + util.eur(r.total) + '</b></td></tr>').join('') ||
+        '<tr><td colspan="5" class="muted">Nadie tiene paquetes asignados en este rango (Ruta → Repartidores).</td></tr>');
     $('#printHead').textContent = c.desde + ' → ' + c.hasta + ' · ' + c.nJornadas + ' jornada(s)';
     $('#dayT').innerHTML = '<tr><th>Fecha</th><th class="r">Entregas</th><th class="r">Adic.</th><th class="r">Suplem.</th><th class="r">Total</th></tr>' +
       (c.days.map((d) => '<tr><td>' + esc(d.fecha) + '</td><td class="r mono">' + d.entregas + '<div class="tiny muted">' + util.eur(d.principal) + '</div></td><td class="r mono">' + d.adicionales + '<div class="tiny muted">' + util.eur(d.adicional) + '</div></td><td class="r mono">' + util.eur(d.suplementos) + '</td><td class="r mono"><b>' + util.eur(d.total) + '</b></td></tr>').join('') ||
         '<tr><td colspan="5" class="muted">Sin jornadas en el rango.</td></tr>');
-    $('#detT').innerHTML = '<tr><th>Fecha</th><th>Entrega</th><th class="r">Paq.</th><th class="r">Princ.</th><th class="r">Adic.</th><th class="r">Sup.</th><th class="r">Total</th></tr>' +
-      (has ? c.rows.map((r) => '<tr><td>' + esc(r.fecha) + '</td><td><b>' + esc(r.dest || '—') + '</b><div class="tiny muted">' + esc(r.addr) + '</div></td><td class="r mono">' + r.n + '</td><td class="r mono">' + util.eur(r.principal) + '</td><td class="r mono">' + util.eur(r.adicional) + '</td><td class="r mono">' + util.eur(r.suplementos) + '</td><td class="r mono"><b>' + util.eur(r.total) + '</b></td></tr>').join('') :
+    $('#detT').innerHTML = '<tr><th>Fecha</th><th>Entrega' + (c.repMode ? ' · repartidor' : '') + '</th><th class="r">Paq.</th><th class="r">Princ.</th><th class="r">Adic.</th><th class="r">Sup.</th><th class="r">Total</th></tr>' +
+      (has ? c.rows.map((r) => '<tr><td>' + esc(r.fecha) + '</td><td><b>' + esc(r.dest || '—') + '</b><div class="tiny muted">' + esc(r.addr) + (c.repMode ? ' · ' + esc(nameOf(r.rep)) : '') + '</div></td><td class="r mono">' + r.n + '</td><td class="r mono">' + util.eur(r.principal) + '</td><td class="r mono">' + util.eur(r.adicional) + '</td><td class="r mono">' + util.eur(r.suplementos) + '</td><td class="r mono"><b>' + util.eur(r.total) + '</b></td></tr>').join('') :
         '<tr><td colspan="7" class="muted">Sólo se facturan entregas marcadas como “Entregado”.</td></tr>');
   }
 
   function csvText(c) {
     const q = (s) => '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"';
     const n = (x) => String(Math.round((x || 0) * 100) / 100).replace('.', ',');
-    const head = ['Fecha', 'Destinatario', 'Dirección', 'Paquetes', 'Adicionales', 'Principal', 'Adicional', 'Suplementos', 'Total', 'Códigos'];
+    const head = [].concat(c.repMode ? ['Repartidor'] : [], ['Fecha', 'Destinatario', 'Dirección', 'Paquetes', 'Adicionales', 'Principal', 'Adicional', 'Suplementos', 'Total', 'Códigos']);
     const lines = [head.join(';')];
-    c.rows.forEach((r) => lines.push([r.fecha, q(r.dest), q(r.addr), r.n, r.nAdic, n(r.principal), n(r.adicional), n(r.suplementos), n(r.total), q(r.codigos.join(' '))].join(';')));
-    lines.push(['TOTAL', '', '', c.totals.paquetes, c.totals.adicionales, n(c.totals.principal), n(c.totals.adicional), n(c.totals.suplementos), n(c.totals.total), ''].join(';'));
+    c.rows.forEach((r) => lines.push([].concat(c.repMode ? [q(nameOf(r.rep))] : [], [r.fecha, q(r.dest), q(r.addr), r.n, r.nAdic, n(r.principal), n(r.adicional), n(r.suplementos), n(r.total), q(r.codigos.join(' '))]).join(';')));
+    lines.push([].concat(c.repMode ? [''] : [], ['TOTAL', '', '', c.totals.paquetes, c.totals.adicionales, n(c.totals.principal), n(c.totals.adicional), n(c.totals.suplementos), n(c.totals.total), '']).join(';'));
     return '﻿' + lines.join('\r\n'); // BOM para Excel en español
   }
   function exportCsv(c) {
@@ -156,6 +199,9 @@
   }
 
   $('#calc').onclick = calculate;
+  $('#q0').onclick = () => { setRange(new Date(), new Date()); calculate(); };
+  $('#qw').onclick = () => { weekRange(); calculate(); };
+  $('#repSel').onchange = calculate;
   $('#q1').onclick = () => { halfRange(); calculate(); };
   $('#q2').onclick = () => { monthRange(); calculate(); };
   $('#csv').onclick = () => current && exportCsv(current);
@@ -167,6 +213,7 @@
     catch (e) { util.toast('Error: ' + (e.message || e), 'bad'); }
   };
   $('#saveCut').onclick = () => {
+    if (current && current.repMode) return util.toast('El pago a repartidores no se guarda como corte de facturación: usa CSV o PDF', 'bad');
     if (!current || !current.rows.length) return util.toast('No hay nada que guardar', 'bad');
     store.state.cortes.push({ id: util.uid(), flota_id: current.flota_id, desde: current.desde, hasta: current.hasta, totals: current.totals, rows: current.rows, created: new Date().toISOString(), synced: false });
     store.save(); renderCuts(); util.toast('Corte guardado', 'ok');
@@ -178,6 +225,8 @@
   };
 
   fillFlotas(); halfRange(); renderCuts(); calculate();
+  loadTeam().then(() => { if (team.length) calculate(); });
+  window.addEventListener('tcgo-login', () => loadTeam());
 })();
 </script>
 </body>
