@@ -326,6 +326,65 @@
   }
 
   /* =====================================================
+   *  AGRUPACIÓN: 1) distancia  2) misma calle en fila  3) misma persona junta
+   * ===================================================== */
+  const streetOf = (s) => { const k = String(s.key || '').split('|'); return k[0] + '|' + (k[1] || ''); };
+  const numOf = (s) => { const m = String(s.key || '').split('|')[2]; const n = parseInt(m, 10); return isNaN(n) ? 1e6 : n; };
+  const destsOf = (j, s) => { const o = new Set(); (j.paquetes || []).forEach((p) => { if (p.stopKey === s.key) { const d = norm.dest(p.dest); if (d) o.add(d); } }); return o; };
+  const byNum = (a, b) => numOf(a) - numOf(b) || String(a.key).localeCompare(String(b.key));
+
+  /**
+   * Ordena por calles: el orden de calles sale del solver sobre el coste mínimo real entre calles (T),
+   * dentro de cada calle los portales van seguidos por número (sentido según desde dónde se llega),
+   * las paradas sin ubicar de una calle ya ubicada se meten en su fila, y una parada sin ubicar
+   * cuyo destinatario coincide con otra se pone justo detrás.
+   */
+  function streetOrder(j, located, unlocated, T, nodes) {
+    const n = located.length, END = n + 1;
+    const gm = new Map();
+    located.forEach((s, i) => { const k = streetOf(s); if (!gm.has(k)) gm.set(k, []); gm.get(k).push(i + 1); });
+    const groups = Array.from(gm, ([k, idx]) => ({ k, idx }));
+    const G = groups.length;
+    const GT = Array.from({ length: G + 2 }, () => new Array(G + 2).fill(0));
+    const gidx = (g) => (g === 0 ? [0] : g === G + 1 ? [END] : groups[g - 1].idx);
+    for (let a = 0; a < G + 2; a++) for (let b = 0; b < G + 2; b++) {
+      if (a === b) continue;
+      let m = Infinity;
+      gidx(a).forEach((x) => gidx(b).forEach((y) => { if (T[x][y] < m) m = T[x][y]; }));
+      GT[a][b] = m;
+    }
+    const gnodes = [nodes[0]].concat(groups.map((g) => {
+      const la = g.idx.reduce((a, i) => a + nodes[i].lat, 0) / g.idx.length, ln = g.idx.reduce((a, i) => a + nodes[i].lng, 0) / g.idx.length;
+      return { lat: la, lng: ln };
+    }), [nodes[END]]);
+    const gorder = solve(GT, gnodes, G, { maxMs: 1500 });
+    // sin ubicar: a su calle si existe
+    const extra = new Map(), rest = [];
+    unlocated.forEach((s) => { const k = streetOf(s); if (gm.has(k)) { if (!extra.has(k)) extra.set(k, []); extra.get(k).push(s); } else rest.push(s); });
+    const seq = [];
+    let prev = 0;
+    gorder.forEach((gi) => {
+      const g = groups[gi - 1];
+      const members = g.idx.map((i) => located[i - 1]).concat(extra.get(g.k) || []).sort(byNum);
+      const locIdx = (s) => located.indexOf(s) + 1;
+      const first = members.find((s) => s.lat != null), last = members.slice().reverse().find((s) => s.lat != null);
+      if (first && last && first !== last && T[prev][locIdx(last)] < T[prev][locIdx(first)] - 1e-6) members.reverse();
+      members.forEach((s) => seq.push(s));
+      const lastLoc = members.slice().reverse().find((s) => s.lat != null);
+      if (lastLoc) prev = locIdx(lastLoc);
+    });
+    // resto sin ubicar: junto a la misma persona si la hay; si no, al final agrupado por calle
+    const tail = [];
+    rest.sort((a, b) => streetOf(a).localeCompare(streetOf(b)) || byNum(a, b)).forEach((s) => {
+      const ds = destsOf(j, s);
+      let pos = -1;
+      if (ds.size) for (let i = seq.length - 1; i >= 0; i--) { const o = destsOf(j, seq[i]); if ([...ds].some((d) => o.has(d))) { pos = i; break; } }
+      if (pos >= 0) seq.splice(pos + 1, 0, s); else tail.push(s);
+    });
+    return seq.concat(tail);
+  }
+
+  /* =====================================================
    *  PLANIFICACIÓN
    * ===================================================== */
   function getGps(timeout) {
@@ -410,7 +469,15 @@
     const d = (a, b) => util.haversine(a, b);
     news.slice().sort((a, b) => String(a.key).localeCompare(b.key)).forEach((s) => {
       let bp = list.length, bc = Infinity;
-      for (let pos = 0; pos <= list.length; pos++) {
+      const same = list.map((x, i) => (streetOf(x) === streetOf(s) ? i : -1)).filter((i) => i >= 0);
+      if (same.length) {                                   // misma calle: dentro de su fila, por número
+        const lo = same[0], hi = same[same.length - 1];
+        const asc = numOf(list[lo]) <= numOf(list[hi]);
+        bp = hi + 1;
+        for (let i = lo; i <= hi; i++) if (streetOf(list[i]) === streetOf(s) && (asc ? numOf(s) < numOf(list[i]) : numOf(s) > numOf(list[i]))) { bp = i; break; }
+        bc = -1;
+      }
+      for (let pos = 0; pos <= list.length && bc >= 0; pos++) {
         const prev = list[pos - 1], nxt = list[pos];
         let c;
         if (prev && nxt) c = d(prev, s) + d(s, nxt) - d(prev, nxt);
@@ -490,12 +557,11 @@
       }
       if (openEnd) for (let i = 0; i <= n + 1; i++) { T[i][n + 1] = 0; T[n + 1][i] = 0; }
       opts.onProgress && opts.onProgress('solve', 0, 1);
-      const order = solve(T, nodes, n, { maxMs: opts.maxMs });
-      order.forEach((idx, pos) => { const s = located[idx - 1]; s.order = pos; s.num = pos + 1; });
+      const seq = streetOrder(j, located, unlocated, T, nodes);
+      seq.forEach((s, pos) => { s.order = pos; s.num = pos + 1; });
+      const order = seq.filter((s) => s.lat != null).map((s) => located.indexOf(s) + 1);
       meta.cost = Math.round(tourCost([0].concat(order, [n + 1]), T));
       meta.start = { lat: start.lat, lng: start.lng, src: startSrc };
-      let o = n, num = n;
-      unlocated.forEach((s) => { s.order = o++; s.num = ++num; });
       assignSacas(j, nSacas);
     } else {
       let o = 0;
@@ -555,5 +621,5 @@
     return true;
   }
 
-  TcGo.route = { plan, assignAddress, correctStop, getGps, solve, osrmMatrix, haversineMatrix, tourCost, twoOpt, orOpt };
+  TcGo.route = { streetOrder, plan, assignAddress, correctStop, getGps, solve, osrmMatrix, haversineMatrix, tourCost, twoOpt, orOpt };
 })();

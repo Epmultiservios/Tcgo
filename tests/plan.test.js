@@ -39,6 +39,10 @@ const T=global.TcGo; let fail=0; const ok=(c,m)=>{if(!c){fail++;console.log('FAI
   ok(T.model.noAddress(j).length===1,'sin dirección fuera de la numeración');
   const ord=T.model.sortedStops(j); let mono=true; for(let i=1;i<ord.length;i++) if(ord[i].saca<ord[i-1].saca) mono=false;
   ok(mono&&ord[0].saca===1&&ord[ord.length-1].saca===5,'sacas 1..5 consecutivas (tramos)');
+  const contig=(o)=>{const seen=new Set();let last=null;for(const x of o){const k=x.key.split('|').slice(0,2).join('|');if(k!==last){if(seen.has(k))return false;seen.add(k);last=k;}}return true;};
+  const numsIn=(o)=>{const g={};o.forEach(x=>{const k=x.key.split('|')[1];(g[k]=g[k]||[]).push(parseInt(x.key.split('|')[2]))});return Object.values(g).every(a=>a.every((v,i)=>i===0||v>a[i-1])||a.every((v,i)=>i===0||v<a[i-1]));};
+  ok(contig(ord),'cada calle en fila (todos sus portales seguidos)');
+  ok(numsIn(ord),'dentro de la calle, portales por número');
   const names=ord.map(s=>s.addr); const alpha=names.slice().sort(); ok(JSON.stringify(names)!==JSON.stringify(alpha),'orden NO alfabético');
   // segunda vez: todo en caché => 0 llamadas Photon
   photonCalls=0; await T.route.plan(j,{mode:'full'}); ok(photonCalls===0,'caché: 0 peticiones Photon al repetir');
@@ -58,6 +62,20 @@ const T=global.TcGo; let fail=0; const ok=(c,m)=>{if(!c){fail++;console.log('FAI
   osrmDown=true; const m2=await T.route.plan(j,{mode:'full'}); 
   ok(m2.mode==='haversine'&&/sin tráfico/.test(m2.warning),'OSRM caído: aviso "Modo sin tráfico"');
   const names2=T.model.sortedStops(j).map(s=>s.addr); ok(JSON.stringify(names2)!==JSON.stringify(names2.slice().sort()),'fallback tampoco es alfabético');
+  ok(contig(T.model.sortedStops(j)),'sin tráfico: calles también en fila');
+  // caso real: 7 paquetes en Sequial mezclados + uno sin ubicar de la misma persona
+  {
+    const k=T.store.newJornada(); const P=(a,d)=>k.paquetes.push({id:T.util.uid(),codigo:'4641'+Math.random().toString().slice(2,17),addr:a,dest:d,tel:'',bulto:'normal'});
+    [71,3,40,12,88,25,7].forEach((n,i)=>P('Carrer del Sequial, '+n+', 46410 Sueca','Vecino S'+i));
+    ['Carrer de Sant Roc, 5','Avinguda Espanya, 20','Calle Mayor, 9','Carrer Cullera, 14','Plaça Major, 2'].forEach((a,i)=>P(a+', 46410 Sueca','Otro'+i));
+    P('Carrer de Sant Roc, 5, 46410 Sueca','Ana Pérez'); P('Calle Inventada Xyz, 1, 46410 Sueca','Ana Pérez');
+    const fetch0=global.fetch; global.fetch=async(u)=>{ if(/Inventada/.test(decodeURIComponent(u))) throw new Error('net'); return fetch0(u); };
+    osrmDown=false; await T.route.plan(k,{mode:'full'}); global.fetch=fetch0;
+    const o=T.model.sortedStops(k); const seqS=o.map((x,i)=>/sequial/i.test(x.key)?i:-1).filter(i=>i>=0);
+    ok(seqS.length===7&&seqS[6]-seqS[0]===6,'Sequial: los 7 portales seguidos');
+    const ia=o.findIndex(x=>/inventada/i.test(x.key)), ib=o.findIndex(x=>/sant roc/i.test(x.key));
+    ok(k.paradas.find(x=>/inventada/i.test(x.key)).lat!=null || ia===ib+1,'misma persona sin ubicar va junto a su otra parada');
+  }
   console.log('relabels tras recalcular:',T.model.relabels(j).length);
   // corrección por coordenadas
   const s0=j.paradas[0]; await T.route.correctStop(j,s0.key,'39.2016975, -0.3065477'); ok(s0.lat===39.2016975&&s0.conf==='manual'&&!s0.doubtful,'pegar lat,lng corrige el pin');
