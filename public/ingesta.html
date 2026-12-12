@@ -328,7 +328,7 @@
    * ------------------------------------------------------------ */
   function renderHeader() {
     const js = Object.values(store.state.jornadas).sort((a, b) => b.fecha.localeCompare(a.fecha));
-    $('#jSel').innerHTML = js.map((x) => '<option value="' + x.id + '"' + (x.id === j.id ? ' selected' : '') + '>' + esc(x.fecha) + ' · ' + x.paquetes.length + ' paq.</option>').join('');
+    $('#jSel').innerHTML = js.map((x) => '<option value="' + x.id + '"' + (x.id === j.id ? ' selected' : '') + '>' + esc(TcGo.ui.routeLabel(x)) + '</option>').join('');
     $('#fSel').innerHTML = store.state.flotas.map((f) => '<option value="' + f.id + '"' + (f.id === j.flota_id ? ' selected' : '') + '>' + esc(f.nombre) + '</option>').join('');
     const sc = j.paquetes.filter((p) => p.scanned).length;
     $('#jInfo').textContent = j.paquetes.length + ' paquetes · ' + (j.paradas || []).length + ' paradas · ' + sc + ' escaneados';

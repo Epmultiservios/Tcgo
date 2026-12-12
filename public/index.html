@@ -13,6 +13,8 @@
 <body>
 <main class="wrap">
 
+  <div class="card tight" id="routeBar"></div>
+
   <!-- ===================== ESCANEAR ===================== -->
   <section id="v-escanear" class="col" style="gap:12px">
     <div id="result"></div>
@@ -676,6 +678,7 @@
     if (view === 'mapa' && !$('#v-ruta').hidden) renderMap(); else renderList();
   }
 
+  TcGo.ui.routeBar($('#routeBar'), () => { j = store.jornada(); M.assignKeys(j); res = null; renderAll(); if (typeof showAsgBtn === 'function') showAsgBtn(); $('#reporte').innerHTML = ''; $('#asign').innerHTML = ''; });
   window.addEventListener('beforeunload', () => { try { scanner && scanner.stop(); } catch (e) { /* noop */ } });
   route_();
 })();

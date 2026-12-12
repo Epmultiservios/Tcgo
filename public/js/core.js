@@ -195,7 +195,7 @@
         const nAdic = pk.length - 1;
         const adicional = nAdic * (Number(t.tarifa_adicional) || 0);
         out.push({
-          jornada_id: j.id, fecha: j.fecha, key, addr: pk[0].addr || '', dest: pk[0].dest || '',
+          jornada_id: j.id, fecha: j.fecha, ruta: j.nombre || '', key, addr: pk[0].addr || '', dest: pk[0].dest || '',
           n: pk.length, nAdic, principal, adicional, suplementos: supl, total: principal + adicional + supl,
           codigos: pk.map((p) => p.codigo),
         });
@@ -240,6 +240,52 @@
       setInterval(() => this.refreshSync(), 3000);
       window.addEventListener('online', () => this.refreshSync());
       window.addEventListener('offline', () => this.refreshSync());
+    },
+    /** Barra de ruta: elegir/crear rutas (ilimitadas), ponerles nombre y decir a qué flota pertenecen. */
+    routeLabel(j) {
+      const f = store.flota(j.flota_id);
+      return j.fecha + ' · ' + (j.nombre || 'Ruta') + ' · ' + (f ? f.nombre : 'sin flota') + ' · ' + (j.paquetes || []).length + ' paq.';
+    },
+    routeBar(el, onChange) {
+      const esc = util.esc, ro = !!(window.TCGO_ENV && localStorage.getItem(window.TCGO_ENV.k('rol')) === 'repartidor');
+      const render = () => {
+        const st = store.state, j = store.jornada();
+        const js = Object.values(st.jornadas).sort((a, b) => (b.fecha + (b.created || '')).localeCompare(a.fecha + (a.created || '')));
+        el.innerHTML = '<div class="row" style="gap:8px"><select id="rbJ" class="grow">' +
+          js.map((x) => '<option value="' + x.id + '"' + (x.id === j.id ? ' selected' : '') + '>' + esc(this.routeLabel(x)) + '</option>').join('') + '</select>' +
+          (ro ? '' : '<button class="btn sm pri" id="rbNew">+ Ruta</button>') + '</div>' +
+          (ro ? '' : '<div class="row" style="gap:8px;margin-top:8px"><label class="f grow" style="margin:0">Flota de esta ruta<select id="rbF">' +
+            st.flotas.map((f) => '<option value="' + f.id + '"' + (f.id === j.flota_id ? ' selected' : '') + '>' + esc(f.nombre) + '</option>').join('') + '</select></label>' +
+            '<button class="btn sm" id="rbName" style="align-self:end">✎ Nombre</button><button class="btn sm bad" id="rbDel" style="align-self:end" aria-label="Borrar ruta">🗑</button></div>');
+        const $ = (q) => el.querySelector(q);
+        $('#rbJ').onchange = (e) => { st.jornadaActiva = e.target.value; store.save(); render(); onChange && onChange(store.jornada()); };
+        if (ro) return;
+        $('#rbF').onchange = (e) => {
+          const f = store.flota(e.target.value); if (!f) return;
+          const cur = store.jornada(); cur.flota_id = f.id; cur.tarifa = JSON.parse(JSON.stringify(f)); st.flotaActiva = f.id;
+          store.save(); render(); util.toast('Ruta asignada a la flota «' + f.nombre + '»', 'ok'); onChange && onChange(cur);
+        };
+        $('#rbName').onclick = () => {
+          const cur = store.jornada(), n = prompt('Nombre de la ruta (ej. «Sueca mañana»)', cur.nombre || '');
+          if (n === null) return; cur.nombre = n.trim().slice(0, 60); store.save(); render(); onChange && onChange(cur);
+        };
+        $('#rbDel').onclick = () => {
+          const cur = store.jornada(), n = (cur.paquetes || []).length;
+          if (!confirm('¿Borrar la ruta «' + (cur.nombre || 'Ruta') + '» del ' + cur.fecha + ' con ' + n + ' paquetes?\nSe borra también del servidor y no se puede deshacer.')) return;
+          if (TcGo.db && TcGo.db.borrarJornada) TcGo.db.borrarJornada(cur.id);
+          delete st.jornadas[cur.id];
+          const rest = Object.values(st.jornadas).sort((a, b) => b.fecha.localeCompare(a.fecha));
+          st.jornadaActiva = rest.length ? rest[0].id : null;
+          const nj = store.jornada(); store.save(); render(); onChange && onChange(nj); util.toast('Ruta borrada', 'ok');
+        };
+        $('#rbNew').onclick = () => {
+          const f = store.flota(store.jornada().flota_id) || store.activeFlota();
+          const n = prompt('Nombre de la nueva ruta (puedes dejarlo vacío)', ''); if (n === null) return;
+          const nj = store.newJornada(f.id); nj.nombre = n.trim().slice(0, 60); nj.created = new Date().toISOString(); store.save();
+          render(); onChange && onChange(nj); util.toast('Ruta nueva creada en «' + f.nombre + '»', 'ok');
+        };
+      };
+      render(); return render;
     },
     setActive(name) {
       util.$$('#bnav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === name));
